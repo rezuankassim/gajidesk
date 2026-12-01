@@ -95,12 +95,20 @@ class PayrollDemoSeeder extends Seeder
     /** @return array<string, StatutoryReview> */
     public static function fictionalStatutory(int $actorId): array
     {
-        $amounts = [35_000, 41_000, 1_575, 5_515, 630, 630, 0];
+        $amounts = [
+            'epf_employee' => 35_000,
+            'epf_employer' => 41_000,
+            'socso_employee' => 1_575,
+            'socso_employer' => 5_515,
+            'eis_employee' => 630,
+            'eis_employer' => 630,
+            'pcb_employee' => 0,
+        ];
         $statutory = [];
-        foreach (array_keys(PayrollCalculator::STATUTORY) as $index => $key) {
+        foreach ($amounts as $key => $amount) {
             $statutory[$key] = [
                 'basis' => 'verified',
-                'sen' => $amounts[$index],
+                'sen' => $amount,
                 'reason' => self::REVIEW_REASON,
                 'actor_id' => $actorId,
                 'reviewed_at' => now()->toISOString(),

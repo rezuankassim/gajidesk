@@ -39,6 +39,9 @@ class PaymentController extends Controller
                     'bank' => $recipient['beneficiary']['bank'] ?? null,
                     'account' => DirectoryController::maskAccount($recipient['beneficiary']['account'] ?? null),
                 ], $batch['recipients']),
+                'outsideTransfers' => array_map(fn (array $recipient): array => Arr::only(
+                    $recipient, ['row_id', 'code', 'name', 'net'],
+                ), $batch['outsideTransfers']),
             ],
             'csrf' => csrf_token(),
         ]);
@@ -58,8 +61,8 @@ class PaymentController extends Controller
             if (! hash_equals($batch['version'], $data['batch_version'])) {
                 throw ValidationException::withMessages(['batch' => 'The payment data changed. Review the latest batch before downloading.']);
             }
-            if ($batch['recipients'] === [] || array_filter(array_column($batch['recipients'], 'error'))) {
-                throw ValidationException::withMessages(['batch' => 'Resolve the beneficiary errors and ensure there is at least one positive payment.']);
+            if ($batch['recipients'] === []) {
+                throw ValidationException::withMessages(['batch' => 'No bank transfers to download.']);
             }
 
             $csv = $exporter->previewCsv($batch['recipients'], $data['payment_date']);
@@ -101,7 +104,8 @@ class PaymentController extends Controller
             if (! hash_equals($batch['version'], $data['batch_version'])) {
                 throw ValidationException::withMessages(['batch' => 'The payment data changed. Review the latest batch before correcting it.']);
             }
-            $before = collect($batch['recipients'])->firstWhere('row_id', $row->id)['beneficiary'];
+            $before = collect([...$batch['recipients'], ...$batch['outsideTransfers']])
+                ->firstWhere('row_id', $row->id)['beneficiary'];
             if ($before === $data['beneficiary']) {
                 return;
             }

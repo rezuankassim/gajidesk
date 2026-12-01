@@ -9,7 +9,9 @@ import {
 import type { PropsWithChildren, ReactNode } from 'react';
 import { PayrollBrand } from '@/components/payroll/brand';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
+import { Badge } from '@/components/ui/badge';
 import { Card, CardHeader, CardTitle } from '@/components/ui/card';
+import { Label } from '@/components/ui/label';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { directory, index } from '@/routes/payroll';
@@ -215,10 +217,48 @@ export function Panel({
 export function Field({
     label,
     children,
-}: PropsWithChildren<{ label: string }>) {
+    requirement,
+    id,
+    error,
+}: PropsWithChildren<{
+    label: string;
+    requirement?: 'required' | 'optional';
+    id?: string;
+    error?: string;
+}>) {
+    const caption = requirement ? (
+        <span className="flex flex-wrap items-center gap-2">
+            {label}
+            <Badge
+                variant={requirement === 'required' ? 'secondary' : 'outline'}
+            >
+                {requirement === 'required' ? 'Required' : 'Optional'}
+            </Badge>
+        </span>
+    ) : (
+        label
+    );
+
+    if (id) {
+        return (
+            <div
+                className="grid gap-1.5"
+                data-invalid={Boolean(error) || undefined}
+            >
+                <Label htmlFor={id}>{caption}</Label>
+                {children}
+                {error && (
+                    <p id={`${id}-error`} className="text-sm text-destructive">
+                        {error}
+                    </p>
+                )}
+            </div>
+        );
+    }
+
     return (
         <label className="grid gap-1.5 text-sm font-medium">
-            {label}
+            {caption}
             {children}
         </label>
     );

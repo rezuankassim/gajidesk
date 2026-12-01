@@ -15,8 +15,11 @@ import {
     Workspace,
 } from '@/components/payroll/workspace';
 import type { Employer } from '@/components/payroll/workspace';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import {
     Sheet,
     SheetContent,
@@ -117,7 +120,8 @@ export default function Directory({
                                                     ` to ${employee.ends_on}`}
                                             </td>
                                             <td className="px-4 py-3">
-                                                {employee.bank ? (
+                                                {employee.bank &&
+                                                employee.account ? (
                                                     <>
                                                         {employee.bank}
                                                         <div className="text-xs text-muted-foreground">
@@ -125,7 +129,9 @@ export default function Directory({
                                                         </div>
                                                     </>
                                                 ) : (
-                                                    'Missing details'
+                                                    <span className="text-muted-foreground">
+                                                        No bank account on file
+                                                    </span>
                                                 )}
                                             </td>
                                         </tr>
@@ -282,7 +288,7 @@ function EmployeeForm({
             }}
         >
             <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="Employee name">
+                <Field label="Employee name" requirement="required">
                     <Input
                         required
                         value={form.data.name}
@@ -291,7 +297,7 @@ function EmployeeForm({
                         }
                     />
                 </Field>
-                <Field label="Employee code">
+                <Field label="Employee code" requirement="required">
                     <Input
                         required
                         value={form.data.code}
@@ -300,7 +306,7 @@ function EmployeeForm({
                         }
                     />
                 </Field>
-                <Field label="Start date">
+                <Field label="Start date" requirement="required">
                     <Input
                         required
                         type="date"
@@ -310,7 +316,7 @@ function EmployeeForm({
                         }
                     />
                 </Field>
-                <Field label="Last employment date">
+                <Field label="Last employment date" requirement="optional">
                     <Input
                         type="date"
                         value={form.data.ends_on}
@@ -319,7 +325,7 @@ function EmployeeForm({
                         }
                     />
                 </Field>
-                <Field label="Monthly basic (RM)">
+                <Field label="Monthly basic (RM)" requirement="required">
                     <Input
                         required
                         inputMode="decimal"
@@ -419,33 +425,49 @@ function EmployeeForm({
                     <Plus data-icon="inline-start" /> Add recurring item
                 </Button>
             </div>
-            <div className="grid gap-3 border-t pt-4">
-                <h3 className="text-sm font-semibold">Beneficiary details</h3>
-                {employee?.bank && (
+            <fieldset className="grid min-w-0 gap-2 border-t pt-2">
+                <legend className="pr-2 text-sm font-semibold">
+                    <span className="inline-flex items-center gap-2">
+                        Bank details <Badge variant="outline">Optional</Badge>
+                    </span>
+                </legend>
+                {employee?.bank && employee.account && (
                     <p className="text-sm text-muted-foreground">
                         {employee.bank} · {employee.account}
                     </p>
                 )}
-                <label className="flex items-center gap-2 text-sm">
-                    <input
-                        type="checkbox"
+                <div className="flex items-center gap-2">
+                    <Checkbox
+                        id="employee-bank-details"
                         checked={replaceBank}
-                        onChange={(event) =>
-                            setReplaceBank(event.target.checked)
+                        onCheckedChange={(checked) =>
+                            setReplaceBank(checked === true)
                         }
                     />
-                    {employee?.bank
-                        ? 'Replace beneficiary details'
-                        : 'Enter beneficiary details'}
-                </label>
+                    <Label
+                        htmlFor="employee-bank-details"
+                        className="flex min-h-11 cursor-pointer items-center"
+                    >
+                        {employee?.bank && employee.account
+                            ? 'Replace bank details'
+                            : 'Add bank details'}
+                    </Label>
+                </div>
                 {replaceBank && (
                     <BeneficiaryFields
                         value={form.data.beneficiary}
                         onChange={(value) => form.setData('beneficiary', value)}
+                        errors={form.errors}
                     />
                 )}
-            </div>
-            <Errors errors={form.errors} />
+            </fieldset>
+            <Errors
+                errors={Object.fromEntries(
+                    Object.entries(form.errors).filter(
+                        ([field]) => !field.startsWith('beneficiary.'),
+                    ),
+                )}
+            />
             <Button
                 className="justify-self-start"
                 type="submit"

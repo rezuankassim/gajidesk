@@ -28,6 +28,8 @@ import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Label } from '@/components/ui/label';
 import {
     Dialog,
     DialogContent,
@@ -75,7 +77,7 @@ type Adjustment = {
 type Review = {
     basis: 'verified' | 'not_applicable';
     sen: number;
-    reason: string;
+    reason: string | null;
     stale?: boolean;
 };
 type Row = {
@@ -117,6 +119,7 @@ type Props = {
         net: number;
     };
     statutoryLabels: Record<string, string>;
+    optionalStatutoryLabels: Record<string, string>;
     adjustmentLabels: Record<string, string>;
 };
 
@@ -130,6 +133,7 @@ export default function Worksheet({
     departures,
     totals,
     statutoryLabels,
+    optionalStatutoryLabels,
     adjustmentLabels,
 }: Props) {
     const [search, setSearch] = useState('');
@@ -795,6 +799,7 @@ export default function Worksheet({
                                         row={row}
                                         run={run}
                                         labels={statutoryLabels}
+                                        optionalLabels={optionalStatutoryLabels}
                                     />
                                 </>
                             )}
@@ -1033,20 +1038,26 @@ function StatutoryEditor({
     row,
     run,
     labels,
+    optionalLabels,
 }: {
     row: Row;
     run: Run;
     labels: Record<string, string>;
+    optionalLabels: Record<string, string>;
 }) {
+    const components = { ...labels, ...optionalLabels };
     const form = useForm({
         revision: run.revision,
         statutory: Object.fromEntries(
-            Object.keys(labels).map((key) => {
+            Object.keys(components).map((key) => {
                 const existing = row.inputs.statutory[key];
                 return [
                     key,
                     {
-                        basis: String(existing?.basis ?? ''),
+                        basis: String(
+                            existing?.basis ??
+                                (key in optionalLabels ? 'not_applicable' : ''),
+                        ),
                         amount:
                             existing?.basis === 'verified'
                                 ? decimal(existing.sen)
@@ -1058,110 +1069,223 @@ function StatutoryEditor({
         ),
     });
     const [saved, setSaved] = useState(false);
+
     return (
         <form
             className="grid gap-3 border-t pt-4"
             onSubmit={(event) => {
                 event.preventDefault();
-                form.transform((data) => ({
-                    revision: run.revision,
-                    statutory: Object.fromEntries(
-                        Object.entries(data.statutory).filter(
-                            ([, entry]) => entry.basis,
-                        ),
-                    ),
-                }));
+                const element = event.currentTarget;
+                form.transform((data) => ({ ...data, revision: run.revision }));
                 form.patch(statutory.url([run.id, row.id]), {
                     preserveScroll: true,
                     onSuccess: () => setSaved(true),
+                    onError: () =>
+                        requestAnimationFrame(() =>
+                            element
+                                .querySelector<HTMLElement>(
+                                    '[aria-invalid="true"]',
+                                )
+                                ?.focus(),
+                        ),
                 });
             }}
         >
             <h3 className="text-sm font-semibold">Statutory verification</h3>
-            <p className="text-xs text-muted-foreground">
-                Enter amounts verified using the official schedules or record
-                why a component is inapplicable. Employer contributions are
-                separate from take-home pay.
+            <p className="text-sm text-muted-foreground">
+                Enter verified amounts. Check PCB / MTD or SKBBK if the
+                deduction applies to this employee this month.
             </p>
-            {Object.entries(labels).map(([key, label]) => {
+            {Object.entries(components).map(([key, label]) => {
                 const entry = form.data.statutory[key];
-                const change = (patch: Partial<typeof entry>) =>
+                const optional = key in optionalLabels;
+                const enabled = !optional || entry.basis !== 'not_applicable';
+                const verified = entry.basis === 'verified';
+                const id = `statutory-${key}`;
+                const basisError = form.errors[`statutory.${key}.basis`];
+                const amountError = form.errors[`statutory.${key}.amount`];
+                const reasonError = form.errors[`statutory.${key}.reason`];
+                const change = (patch: Partial<typeof entry>) => {
+                    setSaved(false);
+                    form.clearErrors(
+                        `statutory.${key}.basis`,
+                        `statutory.${key}.amount`,
+                        `statutory.${key}.reason`,
+                    );
                     form.setData('statutory', {
                         ...form.data.statutory,
                         [key]: { ...entry, ...patch },
                     });
+                };
                 return (
                     <fieldset
                         key={key}
-                        className="grid gap-2 rounded-lg border px-3 pb-3"
+                        className="min-w-0 rounded-lg border px-3"
                     >
-                        <legend className="px-1 text-sm font-medium">
-                            {label}
-                            {row.inputs.statutory[key]?.stale
-                                ? ' · Recheck'
-                                : ''}
+                        <legend className="px-1 text-sm font-semibold">
+                            <span className="inline-flex flex-wrap items-center gap-2">
+                                {optional ? (
+                                    <>
+                                        <Checkbox
+                                            id={id}
+                                            checked={enabled}
+                                            onCheckedChange={(checked) =>
+                                                change({
+                                                    basis:
+                                                        checked === true
+                                                            ? ''
+                                                            : 'not_applicable',
+                                                    amount: '',
+                                                    reason: '',
+                                                })
+                                            }
+                                        />
+                                        <Label
+                                            htmlFor={id}
+                                            className="flex min-h-11 cursor-pointer items-center"
+                                        >
+                                            {label}
+                                        </Label>
+                                        {!enabled && (
+                                            <Badge variant="outline">
+                                                Not applicable
+                                            </Badge>
+                                        )}
+                                    </>
+                                ) : (
+                                    label
+                                )}
+                                {enabled &&
+                                    row.inputs.statutory[key]?.stale && (
+                                        <Badge variant="outline">Recheck</Badge>
+                                    )}
+                            </span>
                         </legend>
-                        <div className="grid grid-cols-[1.4fr_1fr] gap-2">
-                            <Field label="Basis">
-                                <select
-                                    className={selectClass}
-                                    value={entry.basis}
-                                    onChange={(event) =>
-                                        change({
-                                            basis: event.target.value,
-                                            amount:
-                                                event.target.value ===
-                                                'verified'
-                                                    ? entry.amount
-                                                    : '',
-                                        })
-                                    }
-                                >
-                                    <option value="">Needs review</option>
-                                    <option value="verified">
-                                        Manually verified
-                                    </option>
-                                    <option value="not_applicable">
-                                        Not applicable
-                                    </option>
-                                </select>
-                            </Field>
-                            <Field label="Amount (RM)">
-                                <Input
-                                    disabled={entry.basis !== 'verified'}
-                                    required={entry.basis === 'verified'}
-                                    inputMode="decimal"
-                                    value={entry.amount}
-                                    onChange={(event) =>
-                                        change({ amount: event.target.value })
-                                    }
-                                />
-                            </Field>
-                        </div>
-                        <Field label="Source or reason">
-                            <Input
-                                disabled={!entry.basis}
-                                required={Boolean(entry.basis)}
-                                value={entry.reason}
-                                onChange={(event) =>
-                                    change({ reason: event.target.value })
-                                }
-                            />
-                        </Field>
+                        {enabled && (
+                            <div className="grid gap-3 py-3">
+                                <div className="grid gap-3 sm:grid-cols-2">
+                                    <Field
+                                        id={`${id}-basis`}
+                                        label="Basis"
+                                        requirement="required"
+                                        error={basisError}
+                                    >
+                                        <select
+                                            id={`${id}-basis`}
+                                            className={selectClass}
+                                            required
+                                            aria-invalid={
+                                                Boolean(basisError) || undefined
+                                            }
+                                            aria-describedby={
+                                                basisError
+                                                    ? `${id}-basis-error`
+                                                    : undefined
+                                            }
+                                            value={entry.basis}
+                                            onChange={(event) =>
+                                                change({
+                                                    basis: event.target.value,
+                                                    amount:
+                                                        event.target.value ===
+                                                        'verified'
+                                                            ? entry.amount
+                                                            : '',
+                                                })
+                                            }
+                                        >
+                                            <option value="" disabled>
+                                                Select a basis
+                                            </option>
+                                            <option value="verified">
+                                                Manually verified
+                                            </option>
+                                            {!optional && (
+                                                <option value="not_applicable">
+                                                    Not applicable
+                                                </option>
+                                            )}
+                                        </select>
+                                    </Field>
+                                    {(verified || optional) && (
+                                        <Field
+                                            id={`${id}-amount`}
+                                            label="Amount (RM)"
+                                            requirement="required"
+                                            error={amountError}
+                                        >
+                                            <Input
+                                                id={`${id}-amount`}
+                                                required
+                                                inputMode="decimal"
+                                                aria-invalid={
+                                                    Boolean(amountError) ||
+                                                    undefined
+                                                }
+                                                aria-describedby={
+                                                    amountError
+                                                        ? `${id}-amount-error`
+                                                        : undefined
+                                                }
+                                                value={entry.amount}
+                                                onChange={(event) =>
+                                                    change({
+                                                        amount: event.target
+                                                            .value,
+                                                    })
+                                                }
+                                            />
+                                        </Field>
+                                    )}
+                                </div>
+                                {(entry.basis || optional) && (
+                                    <Field
+                                        id={`${id}-reason`}
+                                        label="Source or reason"
+                                        requirement={
+                                            entry.basis === 'not_applicable'
+                                                ? 'optional'
+                                                : 'required'
+                                        }
+                                        error={reasonError}
+                                    >
+                                        <Input
+                                            id={`${id}-reason`}
+                                            required={
+                                                entry.basis !== 'not_applicable'
+                                            }
+                                            aria-invalid={
+                                                Boolean(reasonError) ||
+                                                undefined
+                                            }
+                                            aria-describedby={
+                                                reasonError
+                                                    ? `${id}-reason-error`
+                                                    : undefined
+                                            }
+                                            value={entry.reason}
+                                            onChange={(event) =>
+                                                change({
+                                                    reason: event.target.value,
+                                                })
+                                            }
+                                        />
+                                    </Field>
+                                )}
+                            </div>
+                        )}
                     </fieldset>
                 );
             })}
-            <Errors errors={form.errors} />
-            <div className="flex items-center gap-2">
-                <Button
-                    type="submit"
-                    disabled={
-                        form.processing ||
-                        !Object.values(form.data.statutory).some(
-                            (entry) => entry.basis,
-                        )
-                    }
-                >
+            <Errors
+                errors={Object.fromEntries(
+                    Object.entries(form.errors).filter(
+                        ([field]) => !field.startsWith('statutory.'),
+                    ),
+                )}
+            />
+            <div className="flex flex-wrap items-center gap-2">
+                <Button type="submit" disabled={form.processing}>
                     Confirm statutory review
                 </Button>
                 {saved && (

@@ -66,6 +66,7 @@ class WorksheetController extends Controller
                 'net' => $resolved->sum('result.net'),
             ],
             'statutoryLabels' => PayrollCalculator::STATUTORY,
+            'optionalStatutoryLabels' => PayrollCalculator::OPTIONAL_STATUTORY,
             'adjustmentLabels' => PayrollCalculator::ADJUSTMENTS,
         ]);
     }
@@ -125,29 +126,32 @@ class WorksheetController extends Controller
 
     public function statutory(Request $request, int $run, int $row, ManagePayroll $payroll): RedirectResponse
     {
+        $components = PayrollCalculator::STATUTORY + PayrollCalculator::OPTIONAL_STATUTORY;
         $validated = $request->validate([
             'revision' => ['required', 'integer', 'min:0'],
-            'statutory' => ['required', 'array:'.implode(',', array_keys(PayrollCalculator::STATUTORY))],
+            'statutory' => ['required', 'array:'.implode(',', array_keys($components))],
             'statutory.*' => ['array:basis,amount,reason'],
             'statutory.*.basis' => ['required', Rule::in(['verified', 'not_applicable'])],
-            'statutory.*.amount' => ['nullable', 'string', PayrollCalculator::MONEY],
-            'statutory.*.reason' => ['required', 'string', 'max:500'],
+            'statutory.*.amount' => ['required_if:statutory.*.basis,verified', 'nullable', 'string', PayrollCalculator::MONEY],
+            'statutory.*.reason' => ['required_if:statutory.*.basis,verified', 'nullable', 'string', 'max:500'],
+        ], [
+            'statutory.*.basis.required' => 'Select a basis.',
+            'statutory.*.amount.required_if' => 'Enter the verified amount, including 0.00 if applicable.',
+            'statutory.*.amount.regex' => 'Enter an amount in RM with up to two decimal places.',
+            'statutory.*.reason.required_if' => 'Enter a source or reason for the verified amount.',
         ]);
 
         $payroll->revise($run, $row, (int) $validated['revision'], function (array $inputs) use ($request, $validated): array {
             $reviews = $inputs['statutory'];
             foreach ($validated['statutory'] as $key => $entry) {
                 $amount = Arr::get($entry, 'amount');
-                if ($entry['basis'] === 'verified' && $amount === null) {
-                    throw ValidationException::withMessages(["statutory.$key.amount" => 'Enter the verified amount, including 0.00 if applicable.']);
-                }
                 if ($entry['basis'] === 'not_applicable' && $amount !== null) {
                     throw ValidationException::withMessages(["statutory.$key.amount" => 'Clear the amount when confirming this is inapplicable.']);
                 }
                 $review = [
                     'basis' => $entry['basis'],
                     'sen' => $amount === null ? 0 : PayrollCalculator::sen($amount),
-                    'reason' => $entry['reason'],
+                    'reason' => $entry['reason'] ?? null,
                 ];
                 if (empty($reviews[$key]['stale']) && $review === Arr::only($reviews[$key] ?? [], ['basis', 'sen', 'reason'])) {
                     continue;

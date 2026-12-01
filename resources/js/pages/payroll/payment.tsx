@@ -25,20 +25,23 @@ import {
 } from '@/components/ui/sheet';
 import { correct, download, index, payment } from '@/routes/payroll';
 
-type Recipient = {
+type PaymentEmployee = {
     row_id: number;
     name: string;
     code: string;
     net: number;
-    error: string | null;
+};
+type Recipient = PaymentEmployee & {
     bank: string | null;
     account: string | null;
     revision: number | null;
 };
 type Batch = {
     recipients: Recipient[];
+    outsideTransfers: PaymentEmployee[];
     excluded: string[];
     total: number;
+    outsideTransferTotal: number;
     version: string;
     limitExceeded: boolean;
 };
@@ -59,9 +62,10 @@ export default function Payment({
     csrf: string;
 }) {
     const [date, setDate] = useState(paymentDate);
-    const [recipient, setRecipient] = useState<Recipient | null>(null);
+    const [recipient, setRecipient] = useState<
+        (PaymentEmployee & { account?: string | null }) | null
+    >(null);
     const { errors } = usePage().props;
-    const invalid = batch.recipients.some((row) => row.error);
 
     return (
         <Workspace employer={employer} section="Payment review">
@@ -99,8 +103,7 @@ export default function Payment({
                         </AlertTitle>
                         <AlertDescription>
                             The bank lists up to 100 recipients and RM250,000
-                            per file. The preview still shows all payable
-                            employees.
+                            per file. The preview includes all bank recipients.
                         </AlertDescription>
                     </Alert>
                 )}
@@ -150,7 +153,7 @@ export default function Payment({
                         </div>
                         <div>
                             <dt className="text-sm text-muted-foreground">
-                                Payable recipients
+                                Bank recipients
                             </dt>
                             <dd className="text-2xl font-semibold">
                                 {batch.recipients.length}
@@ -165,87 +168,80 @@ export default function Payment({
                             </dd>
                         </div>
                     </dl>
-                    <div className="overflow-x-auto">
-                        <table className="w-full min-w-[680px] text-left text-sm">
-                            <thead className="bg-muted/65 text-xs text-muted-foreground">
-                                <tr>
-                                    {[
-                                        'Employee',
-                                        'Beneficiary bank',
-                                        'Account',
-                                        'Amount',
-                                        'Review',
-                                    ].map((label) => (
-                                        <th
-                                            key={label}
-                                            scope="col"
-                                            className="px-5 py-3 font-medium"
-                                        >
-                                            {label}
-                                        </th>
-                                    ))}
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y">
-                                {batch.recipients.map((row) => (
-                                    <tr key={row.row_id}>
-                                        <td className="px-5 py-3">
-                                            <strong className="font-medium">
-                                                {row.name}
-                                            </strong>
-                                            <div className="text-xs text-muted-foreground">
-                                                {row.code}
-                                            </div>
-                                        </td>
-                                        <td className="px-5 py-3">
-                                            {row.bank ?? '—'}
-                                        </td>
-                                        <td className="px-5 py-3 tabular-nums">
-                                            {row.account ?? '—'}
-                                        </td>
-                                        <td className="px-5 py-3 font-semibold whitespace-nowrap tabular-nums">
-                                            {money(row.net)}
-                                        </td>
-                                        <td className="px-5 py-3">
-                                            {row.error && (
-                                                <p className="text-sm text-destructive">
-                                                    {row.error}
-                                                </p>
-                                            )}
-                                            {row.revision && (
-                                                <p className="text-xs text-muted-foreground">
-                                                    Correction recorded
-                                                </p>
-                                            )}
-                                            <button
-                                                className="text-left text-sm font-medium text-primary hover:underline"
-                                                onClick={() =>
-                                                    setRecipient(row)
-                                                }
+                    {batch.recipients.length > 0 && (
+                        <div className="overflow-x-auto">
+                            <table className="w-full min-w-[680px] text-left text-sm">
+                                <thead className="bg-muted/65 text-xs text-muted-foreground">
+                                    <tr>
+                                        {[
+                                            'Employee',
+                                            'Beneficiary bank',
+                                            'Account',
+                                            'Amount',
+                                            'Review',
+                                        ].map((label) => (
+                                            <th
+                                                key={label}
+                                                scope="col"
+                                                className="px-5 py-3 font-medium"
                                             >
-                                                Correct beneficiary
-                                            </button>
-                                        </td>
+                                                {label}
+                                            </th>
+                                        ))}
                                     </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                    </div>
+                                </thead>
+                                <tbody className="divide-y">
+                                    {batch.recipients.map((row) => (
+                                        <tr key={row.row_id}>
+                                            <td className="px-5 py-3">
+                                                <strong className="font-medium">
+                                                    {row.name}
+                                                </strong>
+                                                <div className="text-xs text-muted-foreground">
+                                                    {row.code}
+                                                </div>
+                                            </td>
+                                            <td className="px-5 py-3">
+                                                {row.bank ?? '—'}
+                                            </td>
+                                            <td className="px-5 py-3 tabular-nums">
+                                                {row.account ?? '—'}
+                                            </td>
+                                            <td className="px-5 py-3 font-semibold whitespace-nowrap tabular-nums">
+                                                {money(row.net)}
+                                            </td>
+                                            <td className="px-5 py-3">
+                                                {row.revision && (
+                                                    <p className="text-xs text-muted-foreground">
+                                                        Correction recorded
+                                                    </p>
+                                                )}
+                                                <button
+                                                    type="button"
+                                                    aria-label={`Correct beneficiary for ${row.name}`}
+                                                    className="text-left text-sm font-medium text-primary hover:underline"
+                                                    onClick={() =>
+                                                        setRecipient(row)
+                                                    }
+                                                >
+                                                    Correct beneficiary
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
                     {batch.excluded.length > 0 && (
                         <p className="border-t px-5 py-3 text-sm text-muted-foreground">
                             Zero pay · {batch.excluded.join(', ')}
                         </p>
                     )}
                     <div className="grid gap-2 border-t p-5">
-                        {invalid && (
-                            <p className="text-sm text-destructive">
-                                Resolve the beneficiary errors before
-                                downloading.
-                            </p>
-                        )}
                         {batch.recipients.length === 0 && (
                             <p className="text-sm text-muted-foreground">
-                                There are no positive payments to export.
+                                No bank transfers to download.
                             </p>
                         )}
                         <form
@@ -265,7 +261,6 @@ export default function Payment({
                             />
                             <Button
                                 disabled={
-                                    invalid ||
                                     batch.recipients.length === 0 ||
                                     date !== paymentDate
                                 }
@@ -280,6 +275,48 @@ export default function Payment({
                         </form>
                     </div>
                 </Panel>
+                {batch.outsideTransfers.length > 0 && (
+                    <Panel title="Pay outside bank transfer">
+                        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b px-5 py-4">
+                            <p className="text-sm text-muted-foreground">
+                                These employees have incomplete bank details.
+                                Arrange their payment separately.
+                            </p>
+                            <p className="font-semibold tabular-nums">
+                                {money(batch.outsideTransferTotal)}
+                            </p>
+                        </div>
+                        <ul className="divide-y">
+                            {batch.outsideTransfers.map((row) => (
+                                <li
+                                    key={row.row_id}
+                                    className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-5 py-3 text-sm sm:grid-cols-[minmax(0,1fr)_auto_auto]"
+                                >
+                                    <div className="min-w-0">
+                                        <strong className="font-medium">
+                                            {row.name}
+                                        </strong>
+                                        <div className="text-xs text-muted-foreground">
+                                            {row.code}
+                                        </div>
+                                    </div>
+                                    <span className="font-semibold tabular-nums">
+                                        {money(row.net)}
+                                    </span>
+                                    <Button
+                                        className="col-span-2 min-h-11 justify-self-start px-0 sm:col-span-1"
+                                        type="button"
+                                        variant="link"
+                                        aria-label={`Add bank details for ${row.name}`}
+                                        onClick={() => setRecipient(row)}
+                                    >
+                                        Add bank details
+                                    </Button>
+                                </li>
+                            ))}
+                        </ul>
+                    </Panel>
+                )}
             </div>
             <Sheet
                 open={recipient !== null}
@@ -290,10 +327,14 @@ export default function Payment({
                 {recipient && (
                     <SheetContent className="payroll-theme w-full overflow-y-auto sm:max-w-xl">
                         <div className="border-b p-5 pr-12">
-                            <SheetTitle>Correct beneficiary</SheetTitle>
+                            <SheetTitle>
+                                {recipient.account
+                                    ? 'Correct beneficiary'
+                                    : 'Add bank details'}
+                            </SheetTitle>
                             <SheetDescription>
-                                {recipient.name} ·{' '}
-                                {recipient.account ?? 'No account recorded'}
+                                {recipient.name}
+                                {recipient.account && ` · ${recipient.account}`}
                             </SheetDescription>
                         </div>
                         <CorrectionForm
@@ -318,7 +359,7 @@ function CorrectionForm({
     close,
 }: {
     run: number;
-    recipient: Recipient;
+    recipient: PaymentEmployee;
     date: string;
     version: string;
     close: () => void;
@@ -353,17 +394,38 @@ function CorrectionForm({
             <BeneficiaryFields
                 value={form.data.beneficiary}
                 onChange={(value) => form.setData('beneficiary', value)}
+                errors={form.errors}
             />
-            <Field label="Correction reason">
+            <Field
+                id="beneficiary-reason"
+                label="Correction reason"
+                requirement="required"
+                error={form.errors.reason}
+            >
                 <Input
+                    id="beneficiary-reason"
                     required
+                    aria-invalid={Boolean(form.errors.reason) || undefined}
+                    aria-describedby={
+                        form.errors.reason
+                            ? 'beneficiary-reason-error'
+                            : undefined
+                    }
                     value={form.data.reason}
                     onChange={(event) =>
                         form.setData('reason', event.target.value)
                     }
                 />
             </Field>
-            <Errors errors={form.errors} />
+            <Errors
+                errors={Object.fromEntries(
+                    Object.entries(form.errors).filter(
+                        ([field]) =>
+                            field !== 'reason' &&
+                            !field.startsWith('beneficiary.'),
+                    ),
+                )}
+            />
             <Button
                 className="justify-self-start"
                 type="submit"

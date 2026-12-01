@@ -4,7 +4,7 @@ namespace App\Actions\Payroll;
 
 /**
  * @phpstan-type PayItem array{type: string, label: string, sen: int, reason?: string|null}
- * @phpstan-type StatutoryReview array{basis: 'verified'|'not_applicable', sen: int, reason: string, actor_id: int, reviewed_at: string, stale?: bool}
+ * @phpstan-type StatutoryReview array{basis: 'verified'|'not_applicable', sen: int, reason: string|null, actor_id: int, reviewed_at: string, stale?: bool}
  * @phpstan-type PayInputs array{code: string, name: string, salary_sen: int, starts_on: string, ends_on: string|null, recurring: list<PayItem>, partial_month: bool, proration: array{sen: int, reason: string}|null, adjustments: list<PayItem>, statutory: array<string, StatutoryReview>}
  * @phpstan-type PayLine array{key: string, label: string, bucket: 'earnings'|'reimbursements'|'deductions'|'contributions', sen: int, reason: string|null}
  * @phpstan-type PayResult array{earnings: int, reimbursements: int, deductions: int, contributions: int, basic: int|null, additions: int, net: int|null, estimated: bool, items: list<PayLine>, issues: list<string>, method: string}
@@ -20,7 +20,11 @@ class PayrollCalculator
         'socso_employer' => 'SOCSO employer',
         'eis_employee' => 'EIS employee',
         'eis_employer' => 'EIS employer',
+    ];
+
+    public const OPTIONAL_STATUTORY = [
         'pcb_employee' => 'PCB / MTD',
+        'skbbk_employee' => 'SKBBK (LINDUNG 24 Jam)',
     ];
 
     public const ADJUSTMENTS = [
@@ -84,8 +88,12 @@ class PayrollCalculator
         $missingStatutory = [];
         $staleStatutory = [];
 
-        foreach (self::STATUTORY as $key => $label) {
+        foreach (self::STATUTORY + self::OPTIONAL_STATUTORY as $key => $label) {
             $review = $inputs['statutory'][$key] ?? null;
+            if (isset(self::OPTIONAL_STATUTORY[$key]) && ($review['basis'] ?? null) !== 'verified') {
+                continue;
+            }
+
             if ($review === null) {
                 $missingStatutory[] = $label;
 
@@ -97,7 +105,8 @@ class PayrollCalculator
             }
 
             $basis = $review['basis'] === 'not_applicable' ? 'Not applicable' : 'Manually verified';
-            $items[] = $this->item($key, $label, str_ends_with($key, '_employer') ? 'contributions' : 'deductions', $review['sen'], $basis.' · '.$review['reason']);
+            $reason = filled($review['reason']) ? $basis.' · '.$review['reason'] : $basis;
+            $items[] = $this->item($key, $label, str_ends_with($key, '_employer') ? 'contributions' : 'deductions', $review['sen'], $reason);
         }
 
         if ($missingStatutory !== []) {

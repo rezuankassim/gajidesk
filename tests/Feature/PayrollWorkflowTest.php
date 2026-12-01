@@ -25,7 +25,7 @@ function statutoryInput(string $reason = 'Verified against fictional payroll rec
 {
     $amounts = ['350.00', '410.00', '15.75', '55.15', '6.30', '6.30', '0.00'];
 
-    return array_combine(array_keys(PayrollCalculator::STATUTORY), array_map(fn (string $amount): array => [
+    return array_combine([...array_keys(PayrollCalculator::STATUTORY), 'pcb_employee'], array_map(fn (string $amount): array => [
         'basis' => 'verified', 'amount' => $amount, 'reason' => $reason,
     ], $amounts));
 }
@@ -163,6 +163,52 @@ it('creates a month once using current recurring settings and empty one-off and 
     }
 });
 
+it('accepts inapplicable entries without reasons and verifies optional employee deductions', function () {
+    [$admin, $prior, $draft] = seedPayroll();
+    $row = $draft->rows()->firstOrFail();
+    $this->actingAs($admin);
+    $endpoint = route('payroll.statutory', [$draft, $row]);
+
+    $this->patch($endpoint, [
+        'revision' => $draft->revision,
+        'statutory' => ['skbbk_employee' => ['basis' => '']],
+    ])->assertSessionHasErrors(['statutory.skbbk_employee.basis' => 'Select a basis.']);
+    $this->patch($endpoint, [
+        'revision' => $draft->revision,
+        'statutory' => ['skbbk_employee' => ['basis' => 'verified']],
+    ])->assertSessionHasErrors([
+        'statutory.skbbk_employee.amount' => 'Enter the verified amount, including 0.00 if applicable.',
+        'statutory.skbbk_employee.reason' => 'Enter a source or reason for the verified amount.',
+    ]);
+
+    $this->patch($endpoint, [
+        'revision' => $draft->revision,
+        'statutory' => [
+            'epf_employee' => ['basis' => 'not_applicable'],
+            'pcb_employee' => ['basis' => 'verified', 'amount' => '12.34', 'reason' => 'Verified for the month.'],
+            'skbbk_employee' => ['basis' => 'verified', 'amount' => '25.00', 'reason' => 'Verified against the PERKESO schedule.'],
+        ],
+    ])->assertSessionHasNoErrors();
+    expect($row->refresh()->inputs['statutory']['epf_employee']['reason'])->toBeNull();
+    $before = $this->get(route('payroll.index', ['month' => '2026-11']))->inertiaProps('rows.0.result');
+    expect($before['net'])->toBe(389_061);
+
+    $this->patch($endpoint, [
+        'revision' => $draft->refresh()->revision,
+        'statutory' => ['pcb_employee' => ['basis' => 'not_applicable']],
+    ])->assertSessionHasNoErrors();
+    resolvePayrollJoiner($draft);
+    $this->post(route('payroll.finalise', $draft), [
+        'revision' => $draft->refresh()->revision, 'comparison_id' => $prior->id,
+    ])->assertSessionHasNoErrors();
+
+    expect($row->refresh()->result['net'])->toBe(390_295);
+    expect($row->result['deductions'])->toBe(4_705);
+    expect($row->result['contributions'])->toBe(47_145);
+    $payslip = $this->get(route('payroll.payslip', [$draft, $row]))->assertOk()->inertiaProps('result.items');
+    expect(array_column($payslip, 'sen', 'key'))->toHaveKey('skbbk_employee', 2_500)->not->toHaveKey('pcb_employee');
+});
+
 it('exports stable finalised amounts and leading zeros without reflecting later employee edits', function () {
     [$admin, $prior, $draft] = seedPayroll();
     $this->actingAs($admin);
@@ -196,7 +242,7 @@ it('exports stable finalised amounts and leading zeros without reflecting later 
     $this->assertDatabaseHas('payroll_export_events', ['actor_id' => $admin->id, 'checksum' => hash('sha256', $first->getContent())]);
 });
 
-it('blocks missing beneficiary details, excludes zero pay, and audits snapshot corrections', function () {
+it('exports bank transfers while showing separate payments and audits added beneficiary details', function () {
     [$admin, $prior, $draft] = seedPayroll();
     $this->actingAs($admin);
     resolvePayrollJoiner($draft);
@@ -216,10 +262,15 @@ it('blocks missing beneficiary details, excludes zero pay, and audits snapshot c
 
     $batch = $this->get(route('payroll.payment', $draft))->inertiaProps('batch');
     expect($batch['excluded'])->toBe(['Daniel Wong']);
-    expect($batch['recipients'][0]['error'])->toContain('Missing beneficiary');
+    expect($batch['outsideTransfers'])->toBe([
+        ['row_id' => $missing->id, 'code' => 'EMP-001', 'name' => 'Nur Aina Salleh', 'net' => 357_795],
+    ]);
+    expect($batch['outsideTransferTotal'])->toBe(357_795);
+    expect($batch['total'])->toBe(440_590);
     $payment = ['payment_date' => '2026-11-30', 'batch_version' => $batch['version']];
-    $this->post(route('payroll.download', $draft), $payment)->assertSessionHasErrors('batch');
-    $this->assertDatabaseCount('payroll_export_events', 0);
+    $preview = $this->post(route('payroll.download', $draft), $payment)->assertOk();
+    expect(array_keys(payrollCsvRows($preview->getContent())))->toBe(['EMP-003', 'EMP-004']);
+    $this->assertDatabaseCount('payroll_export_events', 1);
 
     $beneficiary = ['name' => '=1+1', 'bank' => 'CIMB Bank', 'account' => '000012340000', 'id_type' => 'Demo', 'id_number' => '000009'];
     $this->post(route('payroll.correct', [$draft, $missing]), [
@@ -233,11 +284,51 @@ it('blocks missing beneficiary details, excludes zero pay, and audits snapshot c
 
     $this->post(route('payroll.download', $draft), $payment)->assertSessionHasErrors('batch');
     $batch = $this->get(route('payroll.payment', $draft))->inertiaProps('batch');
+    expect($batch['outsideTransfers'])->toBeEmpty();
+    expect($batch['total'])->toBe(798_385);
     $export = $this->post(route('payroll.download', $draft), [...$payment, 'batch_version' => $batch['version']])->assertOk();
     $rows = payrollCsvRows($export->getContent());
     expect($rows)->toHaveCount(3)->not->toHaveKey('EMP-002');
     expect($rows['EMP-001'][3])->toBe("'=1+1");
     expect($rows['EMP-001'][5])->toBe('000012340000');
+});
+
+it('finalises and issues a payslip when the only employee has no bank account', function () {
+    $admin = User::factory()->create(['is_payroll_admin' => true]);
+    PayrollEmployer::factory()->create(['id' => PayrollEmployer::ID]);
+    $this->actingAs($admin);
+
+    $this->post(route('payroll.employees.store'), [
+        'code' => 'EMP-001',
+        'name' => 'Mira Liew',
+        'starts_on' => '2026-12-01',
+        'salary' => '4200.00',
+        'recurring' => [],
+    ])->assertSessionHasNoErrors();
+    $this->get(route('payroll.directory'))->assertInertia(fn ($page) => $page
+        ->where('employees.0.bank', null)->where('employees.0.account', null));
+
+    $this->post(route('payroll.store'), ['month' => '2026-12'])->assertSessionHasNoErrors();
+    $run = PayrollRun::query()->sole();
+    $row = $run->rows()->sole();
+    $this->patch(route('payroll.statutory', [$run, $row]), [
+        'revision' => $run->revision,
+        'statutory' => array_fill_keys(array_keys(PayrollCalculator::STATUTORY), ['basis' => 'not_applicable']),
+    ])->assertSessionHasNoErrors();
+    $this->post(route('payroll.finalise', $run), ['revision' => $run->refresh()->revision])
+        ->assertSessionHasNoErrors();
+
+    $this->get(route('payroll.payslip', [$run, $row]))->assertOk();
+    $batch = $this->get(route('payroll.payment', $run))->inertiaProps('batch');
+    expect($batch['recipients'])->toBeEmpty();
+    expect($batch['total'])->toBe(0);
+    expect($batch['outsideTransferTotal'])->toBe(420_000);
+    expect($batch['outsideTransfers'][0]['name'])->toBe('Mira Liew');
+    $this->post(route('payroll.download', $run), [
+        'payment_date' => '2026-12-31',
+        'batch_version' => $batch['version'],
+    ])->assertSessionHasErrors(['batch' => 'No bank transfers to download.']);
+    $this->assertDatabaseCount('payroll_export_events', 0);
 });
 
 it('rejects negative pay even when all amounts are verified', function () {

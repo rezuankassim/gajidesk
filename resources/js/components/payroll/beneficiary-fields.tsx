@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { Field } from '@/components/payroll/workspace';
 import { Input } from '@/components/ui/input';
 
@@ -28,31 +29,49 @@ const labels: Record<keyof Beneficiary, string> = {
 export function BeneficiaryFields({
     value,
     onChange,
+    errors,
 }: {
     value: Beneficiary;
     onChange: (value: Beneficiary) => void;
+    errors: Partial<Record<`beneficiary.${keyof Beneficiary}`, string>>;
 }) {
+    const prefix = useId();
     return (
         <div className="grid gap-3 sm:grid-cols-2">
             {(Object.entries(labels) as [keyof Beneficiary, string][]).map(
-                ([key, label]) => (
-                    <Field key={key} label={label}>
-                        <Input
-                            autoComplete="off"
-                            required
-                            inputMode={
-                                key === 'account' ? 'numeric' : undefined
-                            }
-                            value={value[key]}
-                            onChange={(event) =>
-                                onChange({
-                                    ...value,
-                                    [key]: event.target.value,
-                                })
-                            }
-                        />
-                    </Field>
-                ),
+                ([key, label]) => {
+                    const id = `${prefix}-${key}`;
+                    const error = errors[`beneficiary.${key}`];
+                    return (
+                        <Field
+                            key={key}
+                            id={id}
+                            label={label}
+                            requirement="required"
+                            error={error}
+                        >
+                            <Input
+                                id={id}
+                                autoComplete="off"
+                                required
+                                aria-invalid={Boolean(error) || undefined}
+                                aria-describedby={
+                                    error ? `${id}-error` : undefined
+                                }
+                                inputMode={
+                                    key === 'account' ? 'numeric' : undefined
+                                }
+                                value={value[key]}
+                                onChange={(event) =>
+                                    onChange({
+                                        ...value,
+                                        [key]: event.target.value,
+                                    })
+                                }
+                            />
+                        </Field>
+                    );
+                },
             )}
         </div>
     );

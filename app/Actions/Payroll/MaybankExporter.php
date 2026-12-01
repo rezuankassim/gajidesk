@@ -11,8 +11,8 @@ use LogicException;
 /**
  * @phpstan-import-type Beneficiary from PayrollEmployee
  *
- * @phpstan-type Recipient array{row_id: int, code: string, name: string, beneficiary: Beneficiary|null, revision: int|null, net: int, error: string|null}
- * @phpstan-type PaymentBatch array{recipients: list<Recipient>, excluded: list<string>, total: int, version: string, limitExceeded: bool}
+ * @phpstan-type Recipient array{row_id: int, code: string, name: string, beneficiary: Beneficiary|null, revision: int|null, net: int}
+ * @phpstan-type PaymentBatch array{recipients: list<Recipient>, outsideTransfers: list<Recipient>, excluded: list<string>, total: int, outsideTransferTotal: int, version: string, limitExceeded: bool}
  */
 class MaybankExporter
 {
@@ -42,8 +42,11 @@ class MaybankExporter
     {
         $corrections = $this->effectiveBeneficiaries($run);
         $recipients = [];
+        $outsideTransfers = [];
         $excluded = [];
+        $revisions = [];
         $total = 0;
+        $outsideTransferTotal = 0;
 
         foreach ($run->rows as $row) {
             $net = $row->result['net'] ?? null;
@@ -58,26 +61,36 @@ class MaybankExporter
 
             $beneficiary = $corrections[$row->id]['beneficiary'] ?? $row->beneficiary;
             $missing = array_filter(['name', 'bank', 'account', 'id_type', 'id_number'], fn (string $field): bool => blank($beneficiary[$field] ?? null));
-            $recipients[] = [
+            $recipient = [
                 'row_id' => $row->id,
                 'code' => $row->inputs['code'],
                 'name' => $row->inputs['name'],
                 'beneficiary' => $beneficiary,
                 'revision' => $corrections[$row->id]['revision'] ?? null,
                 'net' => $net,
-                'error' => $missing === [] ? null : 'Missing beneficiary '.implode(', ', $missing).'.',
             ];
+            $revisions[$row->id] = $recipient['revision'];
+            if ($missing !== []) {
+                $outsideTransfers[] = $recipient;
+                $outsideTransferTotal += $net;
+
+                continue;
+            }
+
+            $recipients[] = $recipient;
             $total += $net;
         }
 
         $version = hash_hmac('sha256', json_encode([
-            self::PREVIEW_FORMAT, $run->id, $paymentDate, array_column($recipients, 'revision', 'row_id'),
+            self::PREVIEW_FORMAT, $run->id, $paymentDate, $revisions, array_column($recipients, 'row_id'),
         ], JSON_THROW_ON_ERROR), config('app.key'));
 
         return [
             'recipients' => $recipients,
+            'outsideTransfers' => $outsideTransfers,
             'excluded' => $excluded,
             'total' => $total,
+            'outsideTransferTotal' => $outsideTransferTotal,
             'version' => $version,
             'limitExceeded' => count($recipients) > self::MAX_RECIPIENTS || $total > self::MAX_TOTAL_SEN,
         ];
@@ -94,7 +107,7 @@ class MaybankExporter
 
         foreach ($recipients as $recipient) {
             $beneficiary = $recipient['beneficiary'];
-            if ($beneficiary === null || $recipient['error'] !== null) {
+            if ($beneficiary === null) {
                 throw new LogicException('A preview recipient must have a complete beneficiary.');
             }
             fputcsv($stream, [
