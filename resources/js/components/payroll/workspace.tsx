@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import type { PropsWithChildren, ReactNode } from 'react';
 import { PayrollBrand } from '@/components/payroll/brand';
+import { TeamSwitcher } from '@/components/team-switcher';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardHeader, CardTitle } from '@/components/ui/card';
@@ -71,12 +72,18 @@ export const rollup = [
     ['Net payable', 'net'],
 ] as const;
 
+export function usePayrollTeam() {
+    return usePage<{ payrollTeam: { id: number; name: string } }>().props
+        .payrollTeam;
+}
+
 export function Workspace({
     employer,
     section,
     children,
 }: PropsWithChildren<{ employer: Employer | null; section: string }>) {
     const { auth } = usePage<{ auth: { user: { name: string } } }>().props;
+    const team = usePayrollTeam();
 
     return (
         <div className="payroll-shell min-h-screen bg-background text-foreground md:grid md:grid-cols-[218px_minmax(0,1fr)]">
@@ -88,7 +95,7 @@ export function Workspace({
             </a>
             <aside className="flex flex-col border-b bg-card md:sticky md:top-0 md:h-dvh md:border-r md:border-b-0 print:hidden">
                 <Link
-                    href={index()}
+                    href={index(team.id)}
                     className="flex h-17 items-center gap-3 px-5 md:border-b"
                 >
                     <PayrollBrand />
@@ -103,13 +110,13 @@ export function Workspace({
                     {[
                         {
                             title: 'Monthly payroll',
-                            url: index(),
+                            url: index(team.id),
                             icon: LayoutGrid,
                             selected: section !== 'Employees',
                         },
                         {
                             title: 'Employees',
-                            url: directory(),
+                            url: directory(team.id),
                             icon: UsersRound,
                             selected: section === 'Employees',
                         },
@@ -149,9 +156,7 @@ export function Workspace({
             <div className="min-w-0">
                 <header className="flex h-17 items-center justify-between gap-3 border-b bg-card px-4 sm:px-7 print:hidden">
                     <div className="flex items-center gap-2 text-sm">
-                        <span className="hidden text-muted-foreground sm:inline">
-                            Workspace
-                        </span>
+                        <TeamSwitcher inHeader payrollTeam={team} />
                         <ChevronRight className="hidden size-3.5 text-muted-foreground sm:block" />
                         <span className="font-medium">{section}</span>
                     </div>

@@ -2,7 +2,9 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\Team;
 use Illuminate\Http\Request;
+use Inertia\Inertia;
 use Inertia\Middleware;
 
 class HandleInertiaRequests extends Middleware
@@ -36,9 +38,14 @@ class HandleInertiaRequests extends Middleware
     public function share(Request $request): array
     {
         $user = $request->user();
+        $shared = parent::share($request);
+
+        if ($request->hasSession() && $request->session()->has('payroll_error_team_id')) {
+            $shared['errors'] = Inertia::always(fn () => $this->resolvePayrollValidationErrors($request));
+        }
 
         return [
-            ...parent::share($request),
+            ...$shared,
             'name' => config('app.name'),
             'auth' => [
                 'user' => $user,
@@ -47,5 +54,16 @@ class HandleInertiaRequests extends Middleware
             'currentTeam' => fn () => $user?->currentTeam ? $user->toUserTeam($user->currentTeam) : null,
             'teams' => fn () => $user?->toUserTeams(includeCurrent: true) ?? [],
         ];
+    }
+
+    private function resolvePayrollValidationErrors(Request $request): object
+    {
+        $team = $request->route('payroll_team');
+
+        if (! $request->routeIs('payroll.*') || ! $team instanceof Team || $team->id !== $request->session()->get('payroll_error_team_id')) {
+            return (object) [];
+        }
+
+        return $this->resolveValidationErrors($request);
     }
 }

@@ -11,8 +11,11 @@ use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
 
 Route::get('/', function () {
-    if (auth()->user()?->can('administer-payroll')) {
-        return to_route('payroll.index');
+    $user = auth()->user();
+    $team = $user?->currentTeam;
+
+    if ($team && $user->can('administer-payroll', $team)) {
+        return to_route('payroll.index', ['payroll_team' => $team]);
     }
 
     if (auth()->guest()) {
@@ -22,11 +25,14 @@ Route::get('/', function () {
     return Inertia::render('welcome');
 })->name('home');
 
-Route::prefix('payroll')->name('payroll.')
-    ->middleware(['auth', 'verified', 'can:administer-payroll', ProtectPayrollResponse::class])
+Route::get('payroll', fn () => to_route('home'))->middleware(['auth', 'verified']);
+
+Route::prefix('payroll/{payroll_team:id}')->name('payroll.')
+    ->middleware(['auth', 'verified', 'can:administer-payroll,payroll_team', ProtectPayrollResponse::class])
     ->group(function (): void {
         Route::get('/', [WorksheetController::class, 'index'])->name('index');
         Route::post('/runs', [WorksheetController::class, 'store'])->name('store');
+        Route::delete('/runs/{run}', [WorksheetController::class, 'destroy'])->name('destroy');
         Route::patch('/runs/{run}/rows/{row}/adjustments', [WorksheetController::class, 'adjustments'])->name('adjustments');
         Route::patch('/runs/{run}/rows/{row}/statutory', [WorksheetController::class, 'statutory'])->name('statutory');
         Route::post('/runs/{run}/finalise', [WorksheetController::class, 'finalise'])->name('finalise');

@@ -4,6 +4,7 @@ namespace App\Actions\Payroll;
 
 use App\Models\PayrollEmployer;
 use App\Models\PayrollRun;
+use App\Models\Team;
 use Closure;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -23,18 +24,18 @@ class ManagePayroll
      * @param  Closure(PayrollEmployer): T  $operation
      * @return T
      */
-    public function locked(Closure $operation): mixed
+    public function locked(Team $team, Closure $operation): mixed
     {
-        return DB::transaction(function () use ($operation) {
-            $employer = PayrollEmployer::query()->lockForUpdate()->findOrFail(PayrollEmployer::ID);
+        return DB::transaction(function () use ($team, $operation) {
+            $employer = $team->payrollEmployer()->lockForUpdate()->firstOrFail();
 
             return $operation($employer);
         }, 3);
     }
 
-    public function create(string $period): PayrollRun
+    public function create(Team $team, string $period): PayrollRun
     {
-        return $this->locked(function (PayrollEmployer $employer) use ($period): PayrollRun {
+        return $this->locked($team, function (PayrollEmployer $employer) use ($period): PayrollRun {
             $run = $employer->runs()->firstOrCreate(['period' => $period]);
 
             if (! $run->wasRecentlyCreated) {
@@ -69,12 +70,12 @@ class ManagePayroll
     }
 
     /** @param Closure(PayInputs): PayInputs $change */
-    public function revise(int $runId, int $rowId, int $revision, Closure $change): void
+    public function revise(Team $team, int $runId, int $rowId, int $revision, Closure $change): void
     {
-        $this->locked(function (PayrollEmployer $employer) use ($runId, $rowId, $revision, $change): void {
+        $this->locked($team, function (PayrollEmployer $employer) use ($runId, $rowId, $revision, $change): void {
             $run = $employer->runs()->findOrFail($runId);
-            $this->checkRevision($run, $revision);
             $row = $run->rows()->findOrFail($rowId);
+            $this->checkRevision($run, $revision);
             $inputs = $change($row->inputs);
 
             if ($inputs !== $row->inputs) {
@@ -84,9 +85,9 @@ class ManagePayroll
         });
     }
 
-    public function finalise(int $runId, int $revision, int $actorId, ?int $comparisonId): PayrollRun
+    public function finalise(Team $team, int $runId, int $revision, int $actorId, ?int $comparisonId): PayrollRun
     {
-        return $this->locked(function (PayrollEmployer $employer) use ($runId, $revision, $actorId, $comparisonId): PayrollRun {
+        return $this->locked($team, function (PayrollEmployer $employer) use ($runId, $revision, $actorId, $comparisonId): PayrollRun {
             $run = $employer->runs()->with('rows')->findOrFail($runId);
 
             if ($run->finalised_at !== null) {
@@ -122,6 +123,21 @@ class ManagePayroll
             ])->save();
 
             return $run;
+        });
+    }
+
+    public function delete(Team $team, int $runId, int $revision, bool $finalised): string
+    {
+        return $this->locked($team, function (PayrollEmployer $employer) use ($runId, $revision, $finalised): string {
+            $run = $employer->runs()->findOrFail($runId);
+
+            if ($run->revision !== $revision || ($run->finalised_at !== null) !== $finalised) {
+                throw ValidationException::withMessages(['run' => 'This payroll changed. Review it before deleting it.']);
+            }
+
+            $run->delete();
+
+            return $run->period;
         });
     }
 

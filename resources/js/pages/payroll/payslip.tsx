@@ -4,6 +4,7 @@ import {
     money,
     monthName,
     PayTotals,
+    usePayrollTeam,
     Workspace,
 } from '@/components/payroll/workspace';
 import type { Employer, Result } from '@/components/payroll/workspace';
@@ -28,6 +29,7 @@ export default function Payslip({
     month: string;
     result: Result;
 }) {
+    const { id: team } = usePayrollTeam();
     return (
         <Workspace employer={employer} section="Payslip">
             <Head title={`Payslip · ${employee.name} · ${monthName(month)}`} />
@@ -35,7 +37,7 @@ export default function Payslip({
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-2 print:hidden">
                     <Link
                         className="inline-flex items-center gap-2 text-sm font-medium text-primary hover:underline"
-                        href={index({ query: { month } })}
+                        href={index(team, { query: { month } })}
                     >
                         <ArrowLeft className="size-4" /> Back to worksheet
                     </Link>

@@ -11,6 +11,7 @@ import {
     money,
     monthName,
     Panel,
+    usePayrollTeam,
     Workspace,
 } from '@/components/payroll/workspace';
 import type { Employer } from '@/components/payroll/workspace';
@@ -65,6 +66,7 @@ export default function Payment({
     const [recipient, setRecipient] = useState<
         (PaymentEmployee & { account?: string | null }) | null
     >(null);
+    const { id: team } = usePayrollTeam();
     const { errors } = usePage().props;
 
     return (
@@ -72,7 +74,7 @@ export default function Payment({
             <Head title="Payment review" />
             <Link
                 className="mb-3 inline-flex items-center gap-2 text-sm font-medium text-primary hover:underline"
-                href={index({ query: { month } })}
+                href={index(team, { query: { month } })}
             >
                 <ArrowLeft className="size-4" /> Back to worksheet
             </Link>
@@ -116,7 +118,7 @@ export default function Payment({
                             onSubmit={(event) => {
                                 event.preventDefault();
                                 router.get(
-                                    payment.url(run),
+                                    payment.url([team, run]),
                                     { payment_date: date },
                                     { preserveScroll: true },
                                 );
@@ -245,7 +247,7 @@ export default function Payment({
                             </p>
                         )}
                         <form
-                            {...download.form(run)}
+                            {...download.form([team, run])}
                             className="flex flex-wrap gap-2"
                         >
                             <input type="hidden" name="_token" value={csrf} />
@@ -364,6 +366,7 @@ function CorrectionForm({
     version: string;
     close: () => void;
 }) {
+    const { id: team } = usePayrollTeam();
     const form = useForm({
         beneficiary: emptyBeneficiary,
         reason: '',
@@ -380,7 +383,7 @@ function CorrectionForm({
                     payment_date: date,
                     batch_version: version,
                 }));
-                form.post(correct.url([run, recipient.row_id]), {
+                form.post(correct.url([team, run, recipient.row_id]), {
                     preserveScroll: true,
                     onSuccess: close,
                 });

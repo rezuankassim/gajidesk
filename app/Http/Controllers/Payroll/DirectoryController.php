@@ -7,6 +7,7 @@ use App\Actions\Payroll\PayrollCalculator;
 use App\Http\Controllers\Controller;
 use App\Models\PayrollEmployee;
 use App\Models\PayrollEmployer;
+use App\Models\Team;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -15,9 +16,9 @@ use Inertia\Response;
 
 class DirectoryController extends Controller
 {
-    public function index(): Response
+    public function index(Team $payrollTeam): Response
     {
-        $employer = PayrollEmployer::query()->find(PayrollEmployer::ID);
+        $employer = $payrollTeam->payrollEmployer()->first();
 
         return Inertia::render('payroll/directory', [
             'employer' => $employer?->only(['name', 'work_location', 'jurisdiction']),
@@ -30,7 +31,7 @@ class DirectoryController extends Controller
         ]);
     }
 
-    public function employer(Request $request, ManagePayroll $payroll): RedirectResponse
+    public function employer(Request $request, Team $payrollTeam, ManagePayroll $payroll): RedirectResponse
     {
         $details = $request->validate([
             'name' => ['required', 'string', 'max:150'],
@@ -38,13 +39,11 @@ class DirectoryController extends Controller
             'jurisdiction' => ['required', Rule::in(PayrollEmployer::JURISDICTIONS)],
         ]);
 
-        if (! PayrollEmployer::query()->whereKey(PayrollEmployer::ID)->exists()) {
-            PayrollEmployer::query()->createOrFirst(['id' => PayrollEmployer::ID], $details);
-
+        if ($payrollTeam->payrollEmployer()->firstOrCreate([], $details)->wasRecentlyCreated) {
             return back();
         }
 
-        $payroll->locked(function (PayrollEmployer $employer) use ($details): void {
+        $payroll->locked($payrollTeam, function (PayrollEmployer $employer) use ($details): void {
             $employer->update($details);
             $employer->runs()->whereNull('finalised_at')->increment('revision');
         });
@@ -52,18 +51,18 @@ class DirectoryController extends Controller
         return back();
     }
 
-    public function store(Request $request, ManagePayroll $payroll): RedirectResponse
+    public function store(Request $request, Team $payrollTeam, ManagePayroll $payroll): RedirectResponse
     {
-        $payroll->locked(fn (PayrollEmployer $employer) => $employer->employees()->create($this->employeeDetails($request)));
+        $payroll->locked($payrollTeam, fn (PayrollEmployer $employer) => $employer->employees()->create($this->employeeDetails($request, $employer)));
 
         return back();
     }
 
-    public function update(Request $request, int $employee, ManagePayroll $payroll): RedirectResponse
+    public function update(Request $request, Team $payrollTeam, int $employee, ManagePayroll $payroll): RedirectResponse
     {
-        $payroll->locked(function (PayrollEmployer $employer) use ($request, $employee): void {
+        $payroll->locked($payrollTeam, function (PayrollEmployer $employer) use ($request, $employee): void {
             $record = $employer->employees()->findOrFail($employee);
-            $record->update($this->employeeDetails($request, $record));
+            $record->update($this->employeeDetails($request, $employer, $record));
         });
 
         return back();
@@ -88,9 +87,9 @@ class DirectoryController extends Controller
     }
 
     /** @return array<string, mixed> */
-    private function employeeDetails(Request $request, ?PayrollEmployee $employee = null): array
+    private function employeeDetails(Request $request, PayrollEmployer $employer, ?PayrollEmployee $employee = null): array
     {
-        $unique = Rule::unique('payroll_employees', 'code')->where('payroll_employer_id', PayrollEmployer::ID);
+        $unique = Rule::unique('payroll_employees', 'code')->where('payroll_employer_id', $employer->id);
         $data = $request->validate([
             'code' => ['required', 'string', 'max:32', $employee ? $unique->ignore($employee) : $unique],
             'name' => ['required', 'string', 'max:150'],

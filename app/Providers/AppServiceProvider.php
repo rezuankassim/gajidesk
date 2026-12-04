@@ -2,6 +2,8 @@
 
 namespace App\Providers;
 
+use App\Enums\TeamRole;
+use App\Models\Team;
 use App\Models\User;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Date;
@@ -27,7 +29,9 @@ class AppServiceProvider extends ServiceProvider
     {
         $this->configureDefaults();
 
-        Gate::define('administer-payroll', fn (User $user): bool => $user->is_payroll_admin && $user->hasVerifiedEmail());
+        Gate::define('administer-payroll', fn (User $user, Team $team): bool => $user->is_payroll_admin
+            && $user->hasVerifiedEmail()
+            && $user->teamRole($team)?->isAtLeast(TeamRole::Admin) === true);
     }
 
     /**

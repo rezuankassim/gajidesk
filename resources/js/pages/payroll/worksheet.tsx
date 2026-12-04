@@ -11,6 +11,7 @@ import {
     LockKeyhole,
     Plus,
     Search,
+    Trash2,
     UsersRound,
     Wallet,
     X,
@@ -32,12 +33,15 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Label } from '@/components/ui/label';
 import {
     Dialog,
+    DialogClose,
     DialogContent,
     DialogDescription,
+    DialogFooter,
     DialogHeader,
     DialogTitle,
     DialogTrigger,
 } from '@/components/ui/dialog';
+import { Spinner } from '@/components/ui/spinner';
 import {
     Sheet,
     SheetContent,
@@ -54,11 +58,13 @@ import {
     Panel,
     PayTotals,
     selectClass,
+    usePayrollTeam,
     Workspace,
 } from '@/components/payroll/workspace';
 import type { Employer, Result } from '@/components/payroll/workspace';
 import {
     adjustments,
+    destroy,
     directory,
     finalise,
     index,
@@ -136,6 +142,7 @@ export default function Worksheet({
     optionalStatutoryLabels,
     adjustmentLabels,
 }: Props) {
+    const { id: team } = usePayrollTeam();
     const [search, setSearch] = useState('');
     const [issuesOnly, setIssuesOnly] = useState(false);
     const [selected, setSelected] = useState<number | null>(null);
@@ -173,7 +180,7 @@ export default function Worksheet({
         .join(' · ');
 
     function openMonth(value: string) {
-        if (value) router.get(index.url(), { month: value });
+        if (value) router.get(index.url(team), { month: value });
     }
 
     return (
@@ -201,6 +208,13 @@ export default function Worksheet({
                     </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                    {run && (
+                        <DeletePayrollDialog
+                            key={run.id}
+                            run={run}
+                            month={month}
+                        />
+                    )}
                     <Dialog>
                         <DialogTrigger asChild>
                             <Button variant="outline">
@@ -242,7 +256,7 @@ export default function Worksheet({
                                     {months?.map((entry) => (
                                         <li key={entry.month}>
                                             <Link
-                                                href={index({
+                                                href={index(team, {
                                                     query: {
                                                         month: entry.month,
                                                     },
@@ -265,7 +279,7 @@ export default function Worksheet({
                     {run &&
                         (finalised ? (
                             <Button asChild>
-                                <Link href={payment(run.id)}>
+                                <Link href={payment([team, run.id])}>
                                     Review payment{' '}
                                     <ArrowRight data-icon="inline-end" />
                                 </Link>
@@ -313,7 +327,7 @@ export default function Worksheet({
                                                     previous?.id ?? null,
                                             }));
                                             finalizeForm.post(
-                                                finalise.url(run.id),
+                                                finalise.url([team, run.id]),
                                                 {
                                                     preserveScroll: true,
                                                     onSuccess: () =>
@@ -347,7 +361,7 @@ export default function Worksheet({
                                 disabled={createForm.processing}
                                 onClick={() => {
                                     createForm.transform(() => ({ month }));
-                                    createForm.post(store.url());
+                                    createForm.post(store.url(team));
                                 }}
                             >
                                 <Plus data-icon="inline-start" /> Create
@@ -355,7 +369,7 @@ export default function Worksheet({
                             </Button>
                         ) : (
                             <Button asChild>
-                                <Link href={directory()}>
+                                <Link href={directory(team)}>
                                     Open employer setup
                                 </Link>
                             </Button>
@@ -572,6 +586,7 @@ export default function Worksheet({
                                                     <Link
                                                         className="inline-flex items-center gap-1.5 text-primary hover:underline"
                                                         href={payslip([
+                                                            team,
                                                             run.id,
                                                             employee.id,
                                                         ])}
@@ -636,7 +651,7 @@ export default function Worksheet({
                                             download the payment preview.
                                         </p>
                                         <Link
-                                            href={payment(run.id)}
+                                            href={payment([team, run.id])}
                                             className="inline-flex items-center gap-2 font-medium text-primary hover:underline"
                                         >
                                             Open payment review{' '}
@@ -781,7 +796,9 @@ export default function Worksheet({
                             )}
                             {finalised ? (
                                 <Button asChild>
-                                    <Link href={payslip([run.id, row.id])}>
+                                    <Link
+                                        href={payslip([team, run.id, row.id])}
+                                    >
                                         <FileText data-icon="inline-start" />{' '}
                                         Open payslip
                                     </Link>
@@ -808,6 +825,75 @@ export default function Worksheet({
                 )}
             </Sheet>
         </Workspace>
+    );
+}
+
+function DeletePayrollDialog({ run, month }: { run: Run; month: string }) {
+    const { id: team } = usePayrollTeam();
+    const [open, setOpen] = useState(false);
+    const form = useForm({
+        revision: run.revision,
+        finalised: Boolean(run.finalised_at),
+    });
+
+    return (
+        <Dialog
+            open={open}
+            onOpenChange={(nextOpen) => {
+                if (!form.processing) {
+                    setOpen(nextOpen);
+                    form.clearErrors();
+                }
+            }}
+        >
+            <DialogTrigger asChild>
+                <Button variant="outline">
+                    <Trash2 data-icon="inline-start" /> Delete payroll
+                </Button>
+            </DialogTrigger>
+            <DialogContent
+                role="alertdialog"
+                className="payroll-theme sm:max-w-md"
+                onInteractOutside={(event) => event.preventDefault()}
+            >
+                <DialogHeader>
+                    <DialogTitle>
+                        Delete {monthName(month)} payroll?
+                    </DialogTitle>
+                    <DialogDescription>
+                        {run.finalised_at
+                            ? 'This removes the finalised run, its payslips, and payment batch from the workspace. Any payments already sent still stand.'
+                            : 'This removes the draft and its saved payroll adjustments from the workspace.'}
+                    </DialogDescription>
+                </DialogHeader>
+                <Errors errors={form.errors} />
+                <DialogFooter>
+                    <DialogClose asChild>
+                        <Button variant="outline" disabled={form.processing}>
+                            Cancel
+                        </Button>
+                    </DialogClose>
+                    <Button
+                        variant="destructive"
+                        disabled={form.processing}
+                        onClick={() => {
+                            form.transform(() => ({
+                                revision: run.revision,
+                                finalised: Boolean(run.finalised_at),
+                            }));
+                            form.delete(destroy.url([team, run.id]), {
+                                onSuccess: () => setOpen(false),
+                            });
+                        }}
+                    >
+                        {form.processing && (
+                            <Spinner data-icon="inline-start" />
+                        )}
+                        {form.processing ? 'Deleting…' : 'Delete payroll'}
+                    </Button>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
     );
 }
 
@@ -845,6 +931,7 @@ function AdjustmentEditor({
     run: Run;
     labels: Record<string, string>;
 }) {
+    const { id: team } = usePayrollTeam();
     const form = useForm({
         revision: run.revision,
         adjustments: row.inputs.adjustments.map((item) => ({
@@ -865,7 +952,7 @@ function AdjustmentEditor({
             onSubmit={(event) => {
                 event.preventDefault();
                 form.transform((data) => ({ ...data, revision: run.revision }));
-                form.patch(adjustments.url([run.id, row.id]), {
+                form.patch(adjustments.url([team, run.id, row.id]), {
                     preserveScroll: true,
                     onSuccess: () => setSaved(true),
                 });
@@ -1045,6 +1132,7 @@ function StatutoryEditor({
     labels: Record<string, string>;
     optionalLabels: Record<string, string>;
 }) {
+    const { id: team } = usePayrollTeam();
     const components = { ...labels, ...optionalLabels };
     const form = useForm({
         revision: run.revision,
@@ -1077,7 +1165,7 @@ function StatutoryEditor({
                 event.preventDefault();
                 const element = event.currentTarget;
                 form.transform((data) => ({ ...data, revision: run.revision }));
-                form.patch(statutory.url([run.id, row.id]), {
+                form.patch(statutory.url([team, run.id, row.id]), {
                     preserveScroll: true,
                     onSuccess: () => setSaved(true),
                     onError: () =>

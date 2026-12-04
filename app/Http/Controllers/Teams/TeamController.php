@@ -117,6 +117,13 @@ class TeamController extends Controller
         abort_unless($request->user()->belongsToTeam($team), 403);
 
         $request->user()->switchTeam($team);
+        Inertia::clearHistory();
+
+        if ($request->boolean('payroll')) {
+            return $request->user()->can('administer-payroll', $team)
+                ? to_route('payroll.index', ['payroll_team' => $team])
+                : to_route('dashboard', ['current_team' => $team]);
+        }
 
         return back();
     }

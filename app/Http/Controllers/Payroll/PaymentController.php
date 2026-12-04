@@ -7,6 +7,7 @@ use App\Actions\Payroll\MaybankExporter;
 use App\Http\Controllers\Controller;
 use App\Models\PayrollEmployer;
 use App\Models\PayrollRun;
+use App\Models\Team;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -20,10 +21,10 @@ use Inertia\Response as InertiaResponse;
 
 class PaymentController extends Controller
 {
-    public function show(Request $request, int $run, MaybankExporter $exporter): InertiaResponse
+    public function show(Request $request, Team $payrollTeam, int $run, MaybankExporter $exporter): InertiaResponse
     {
         $request->validate(['payment_date' => ['sometimes', 'date_format:Y-m-d']]);
-        $run = $this->finalised(PayrollEmployer::query()->findOrFail(PayrollEmployer::ID), $run);
+        $run = $this->finalised($payrollTeam->payrollEmployer()->firstOrFail(), $run);
         $date = $request->query('payment_date', Carbon::parse($run->period)->endOfMonth()->toDateString());
         $batch = $exporter->batch($run, $date);
 
@@ -47,14 +48,14 @@ class PaymentController extends Controller
         ]);
     }
 
-    public function download(Request $request, int $run, ManagePayroll $payroll, MaybankExporter $exporter): Response
+    public function download(Request $request, Team $payrollTeam, int $run, ManagePayroll $payroll, MaybankExporter $exporter): Response
     {
         $data = $request->validate([
             'payment_date' => ['required', 'date_format:Y-m-d'],
             'batch_version' => ['required', 'string', 'size:64'],
         ]);
 
-        return $payroll->locked(function (PayrollEmployer $employer) use ($request, $run, $exporter, $data): Response {
+        return $payroll->locked($payrollTeam, function (PayrollEmployer $employer) use ($request, $run, $exporter, $data): Response {
             $run = $this->finalised($employer, $run);
             $batch = $exporter->batch($run, $data['payment_date']);
 
@@ -84,7 +85,7 @@ class PaymentController extends Controller
         });
     }
 
-    public function correct(Request $request, int $run, int $row, ManagePayroll $payroll, MaybankExporter $exporter): RedirectResponse
+    public function correct(Request $request, Team $payrollTeam, int $run, int $row, ManagePayroll $payroll, MaybankExporter $exporter): RedirectResponse
     {
         $rules = DirectoryController::beneficiaryRules();
         $rules['beneficiary'][0] = 'required';
@@ -95,7 +96,7 @@ class PaymentController extends Controller
             'payment_date' => ['required', 'date_format:Y-m-d'],
         ]);
 
-        $payroll->locked(function (PayrollEmployer $employer) use ($request, $run, $row, $exporter, $data): void {
+        $payroll->locked($payrollTeam, function (PayrollEmployer $employer) use ($request, $run, $row, $exporter, $data): void {
             $run = $this->finalised($employer, $run);
             $row = $run->rows->findOrFail($row);
             abort_unless($row->result['net'] > 0, 404);

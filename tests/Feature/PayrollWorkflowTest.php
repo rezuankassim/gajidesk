@@ -1,9 +1,11 @@
 <?php
 
 use App\Actions\Payroll\PayrollCalculator;
+use App\Enums\TeamRole;
 use App\Models\PayrollEmployee;
 use App\Models\PayrollEmployer;
 use App\Models\PayrollRun;
+use App\Models\Team;
 use App\Models\User;
 use Database\Seeders\PayrollDemoSeeder;
 use Illuminate\Support\Facades\Crypt;
@@ -30,16 +32,16 @@ function statutoryInput(string $reason = 'Verified against fictional payroll rec
     ], $amounts));
 }
 
-function resolvePayrollJoiner(PayrollRun $run): void
+function resolvePayrollJoiner(Team $team, PayrollRun $run): void
 {
     $row = $run->rows()->reorder('id', 'desc')->firstOrFail();
-    test()->patch(route('payroll.adjustments', [$run->id, $row->id]), [
+    test()->patch(route('payroll.adjustments', [$team->id, $run->id, $row->id]), [
         'revision' => $run->refresh()->revision,
         'adjustments' => [],
         'proration_amount' => '1800.00',
         'proration_reason' => 'Reviewed Sarawak demo proration.',
     ])->assertSessionHasNoErrors();
-    test()->patch(route('payroll.statutory', [$run->id, $row->id]), [
+    test()->patch(route('payroll.statutory', [$team->id, $run->id, $row->id]), [
         'revision' => $run->refresh()->revision,
         'statutory' => statutoryInput(),
     ])->assertSessionHasNoErrors();
@@ -64,19 +66,22 @@ function payrollCsvRows(string $csv): array
 
 it('opens the worksheet for the verified payroll administrator and protects every payroll surface', function () {
     [$admin, $prior] = seedPayroll();
+    $team = $admin->currentTeam;
     $row = $prior->rows()->firstOrFail();
 
-    $this->get(route('payroll.index'))->assertRedirect(route('login'));
-    $this->actingAs(User::factory()->create());
-    $this->get(route('payroll.directory'))->assertForbidden();
-    $this->get(route('payroll.payslip', [$prior, $row]))->assertForbidden();
-    $this->post(route('payroll.download', $prior))->assertForbidden();
+    $this->get(route('payroll.index', ['payroll_team' => $team]))->assertRedirect(route('login'));
+    $teamAdmin = User::factory()->create();
+    $team->members()->attach($teamAdmin, ['role' => TeamRole::Admin]);
+    $this->actingAs($teamAdmin);
+    $this->get(route('payroll.directory', ['payroll_team' => $team]))->assertForbidden();
+    $this->get(route('payroll.payslip', [$team->id, $prior, $row]))->assertForbidden();
+    $this->post(route('payroll.download', [$team->id, $prior]))->assertForbidden();
 
     auth()->guard('web')->logout();
     $this->post(route('login.store'), ['email' => $admin->email, 'password' => PayrollDemoSeeder::PASSWORD])
-        ->assertRedirect(route('payroll.index'));
+        ->assertRedirect(route('payroll.index', ['payroll_team' => $team]));
 
-    $this->get(route('payroll.index'))->assertOk()->assertHeader('Cache-Control', 'no-store, private')
+    $this->get(route('payroll.index', ['payroll_team' => $team]))->assertOk()->assertHeader('Cache-Control', 'no-store, private')
         ->assertInertia(fn ($page) => $page
             ->component('payroll/worksheet')->where('month', '2026-11')
             ->where('totals.headcount', 4)->where('totals.issues', 1)
@@ -87,6 +92,7 @@ it('opens the worksheet for the verified payroll administrator and protects ever
 
 it('recalculates adjustments in exact sen, preserves employer contribution separation and requires re-verification', function () {
     [$admin, $prior, $draft] = seedPayroll();
+    $team = $admin->currentTeam;
     $row = $draft->rows()->firstOrFail();
     $this->actingAs($admin);
 
@@ -99,19 +105,19 @@ it('recalculates adjustments in exact sen, preserves employer contribution separ
         ],
     ];
 
-    $this->patch(route('payroll.adjustments', [$draft, $row]), $data)->assertSessionHasNoErrors();
-    $this->patch(route('payroll.adjustments', [$draft, $row]), $data)->assertSessionHasErrors('run');
+    $this->patch(route('payroll.adjustments', [$team->id, $draft, $row]), $data)->assertSessionHasNoErrors();
+    $this->patch(route('payroll.adjustments', [$team->id, $draft, $row]), $data)->assertSessionHasErrors('run');
     $updatedRevision = $draft->refresh()->revision;
-    $this->patch(route('payroll.adjustments', [$draft, $row]), [...$data, 'revision' => $updatedRevision])->assertSessionHasNoErrors();
+    $this->patch(route('payroll.adjustments', [$team->id, $draft, $row]), [...$data, 'revision' => $updatedRevision])->assertSessionHasNoErrors();
     expect($draft->refresh()->revision)->toBe($updatedRevision);
 
-    $this->get(route('payroll.index'))->assertInertia(fn ($page) => $page
+    $this->get(route('payroll.index', ['payroll_team' => $team]))->assertInertia(fn ($page) => $page
         ->where('rows.0.result.earnings', 415_001)->where('rows.0.result.reimbursements', 1_009)
         ->where('rows.0.result.deductions', 37_715)->where('rows.0.result.contributions', 47_145)
         ->where('rows.0.result.net', 378_295)->where('rows.0.result.estimated', true)
         ->where('rows.0.delta', 20_500)->where('totals.net', 1_078_885));
 
-    $this->post(route('payroll.finalise', $draft), ['revision' => $draft->revision, 'comparison_id' => $prior->id])
+    $this->post(route('payroll.finalise', [$team->id, $draft]), ['revision' => $draft->revision, 'comparison_id' => $prior->id])
         ->assertSessionHasErrors('run');
     expect($draft->refresh()->finalised_at)->toBeNull();
     expect($draft->rows()->whereNotNull('result')->count())->toBe(0);
@@ -119,27 +125,28 @@ it('recalculates adjustments in exact sen, preserves employer contribution separ
 
 it('requires proration and distinguishes a missing statutory amount from verified zero', function () {
     [$admin, $prior, $draft] = seedPayroll();
+    $team = $admin->currentTeam;
     $row = $draft->rows()->reorder('id', 'desc')->firstOrFail();
     $this->actingAs($admin);
 
-    $this->post(route('payroll.finalise', $draft), ['revision' => $draft->revision, 'comparison_id' => $prior->id])
+    $this->post(route('payroll.finalise', [$team->id, $draft]), ['revision' => $draft->revision, 'comparison_id' => $prior->id])
         ->assertSessionHasErrors('run');
     expect($draft->rows()->whereNotNull('result')->count())->toBe(0);
 
-    $this->patch(route('payroll.statutory', [$draft, $row]), [
+    $this->patch(route('payroll.statutory', [$team->id, $draft, $row]), [
         'revision' => $draft->revision,
         'statutory' => ['pcb_employee' => ['basis' => 'verified', 'amount' => null, 'reason' => 'Checked.']],
     ])->assertSessionHasErrors('statutory.pcb_employee.amount');
     expect($row->refresh()->inputs['statutory'])->toBe([]);
 
-    resolvePayrollJoiner($draft);
+    resolvePayrollJoiner($team, $draft);
     expect($row->refresh()->inputs['statutory']['pcb_employee']['sen'])->toBe(0);
 
     $request = ['revision' => $draft->refresh()->revision, 'comparison_id' => $prior->id];
-    $this->post(route('payroll.finalise', $draft), $request)->assertRedirect(route('payroll.index', ['month' => '2026-11']));
+    $this->post(route('payroll.finalise', [$team->id, $draft]), $request)->assertRedirect(route('payroll.index', ['payroll_team' => $team, 'month' => '2026-11']));
     $finalised = $draft->refresh()->finalised_at;
     $this->travel(1)->minute();
-    $this->post(route('payroll.finalise', $draft), $request)->assertRedirect(route('payroll.index', ['month' => '2026-11']));
+    $this->post(route('payroll.finalise', [$team->id, $draft]), $request)->assertRedirect(route('payroll.index', ['payroll_team' => $team, 'month' => '2026-11']));
     expect($draft->refresh()->finalised_at->equalTo($finalised))->toBeTrue();
     expect($row->refresh()->result['net'])->toBe(142_795);
     expect($row->result['estimated'])->toBeFalse();
@@ -147,10 +154,11 @@ it('requires proration and distinguishes a missing statutory amount from verifie
 
 it('creates a month once using current recurring settings and empty one-off and statutory inputs', function () {
     [$admin] = seedPayroll();
+    $team = $admin->currentTeam;
     $this->actingAs($admin);
 
-    $this->post(route('payroll.store'), ['month' => '2026-12'])->assertRedirect();
-    $this->post(route('payroll.store'), ['month' => '2026-12'])->assertRedirect();
+    $this->post(route('payroll.store', ['payroll_team' => $team]), ['month' => '2026-12'])->assertRedirect();
+    $this->post(route('payroll.store', ['payroll_team' => $team]), ['month' => '2026-12'])->assertRedirect();
 
     $runs = PayrollRun::query()->where('period', '2026-12-01')->get();
     expect($runs)->toHaveCount(1);
@@ -165,9 +173,10 @@ it('creates a month once using current recurring settings and empty one-off and 
 
 it('accepts inapplicable entries without reasons and verifies optional employee deductions', function () {
     [$admin, $prior, $draft] = seedPayroll();
+    $team = $admin->currentTeam;
     $row = $draft->rows()->firstOrFail();
     $this->actingAs($admin);
-    $endpoint = route('payroll.statutory', [$draft, $row]);
+    $endpoint = route('payroll.statutory', [$team->id, $draft, $row]);
 
     $this->patch($endpoint, [
         'revision' => $draft->revision,
@@ -190,49 +199,50 @@ it('accepts inapplicable entries without reasons and verifies optional employee 
         ],
     ])->assertSessionHasNoErrors();
     expect($row->refresh()->inputs['statutory']['epf_employee']['reason'])->toBeNull();
-    $before = $this->get(route('payroll.index', ['month' => '2026-11']))->inertiaProps('rows.0.result');
+    $before = $this->get(route('payroll.index', ['payroll_team' => $team, 'month' => '2026-11']))->inertiaProps('rows.0.result');
     expect($before['net'])->toBe(389_061);
 
     $this->patch($endpoint, [
         'revision' => $draft->refresh()->revision,
         'statutory' => ['pcb_employee' => ['basis' => 'not_applicable']],
     ])->assertSessionHasNoErrors();
-    resolvePayrollJoiner($draft);
-    $this->post(route('payroll.finalise', $draft), [
+    resolvePayrollJoiner($team, $draft);
+    $this->post(route('payroll.finalise', [$team->id, $draft]), [
         'revision' => $draft->refresh()->revision, 'comparison_id' => $prior->id,
     ])->assertSessionHasNoErrors();
 
     expect($row->refresh()->result['net'])->toBe(390_295);
     expect($row->result['deductions'])->toBe(4_705);
     expect($row->result['contributions'])->toBe(47_145);
-    $payslip = $this->get(route('payroll.payslip', [$draft, $row]))->assertOk()->inertiaProps('result.items');
+    $payslip = $this->get(route('payroll.payslip', [$team->id, $draft, $row]))->assertOk()->inertiaProps('result.items');
     expect(array_column($payslip, 'sen', 'key'))->toHaveKey('skbbk_employee', 2_500)->not->toHaveKey('pcb_employee');
 });
 
 it('exports stable finalised amounts and leading zeros without reflecting later employee edits', function () {
     [$admin, $prior, $draft] = seedPayroll();
+    $team = $admin->currentTeam;
     $this->actingAs($admin);
-    resolvePayrollJoiner($draft);
-    $this->post(route('payroll.finalise', $draft), ['revision' => $draft->refresh()->revision, 'comparison_id' => $prior->id])
+    resolvePayrollJoiner($team, $draft);
+    $this->post(route('payroll.finalise', [$team->id, $draft]), ['revision' => $draft->refresh()->revision, 'comparison_id' => $prior->id])
         ->assertSessionHasNoErrors();
 
     $row = $draft->rows()->firstOrFail();
     $employee = PayrollEmployee::query()->findOrFail($row->payroll_employee_id);
     $employee->update(['name' => 'Changed in directory', 'salary_sen' => 6_500_000, 'beneficiary' => null]);
-    PayrollEmployer::query()->findOrFail(PayrollEmployer::ID)->update(['name' => 'A new company name']);
+    $team->payrollEmployer()->firstOrFail()->update(['name' => 'A new company name']);
 
-    $this->get(route('payroll.payslip', [$draft, $row]))->assertInertia(fn ($page) => $page
+    $this->get(route('payroll.payslip', [$team->id, $draft, $row]))->assertInertia(fn ($page) => $page
         ->component('payroll/payslip')->where('employee.name', 'Nur Aina Salleh')
         ->where('employer.name', 'Pandan Studio Sdn. Bhd.')->where('result.net', 357_795));
-    $batch = $this->get(route('payroll.payment', $draft))->assertOk()->inertiaProps('batch');
+    $batch = $this->get(route('payroll.payment', [$team->id, $draft]))->assertOk()->inertiaProps('batch');
     expect($batch['total'])->toBe(1_201_180);
     expect($batch['recipients'][0]['account'])->toBe('•••• 0001');
     expect($batch['recipients'][0])->not->toHaveKey('beneficiary');
     expect($row->getRawOriginal('beneficiary'))->not->toContain('000012340001', 'DEMO-0001');
 
     $data = ['payment_date' => '2026-11-30', 'batch_version' => $batch['version']];
-    $first = $this->post(route('payroll.download', $draft), $data)->assertOk()->assertHeader('Cache-Control', 'no-store, private');
-    $second = $this->post(route('payroll.download', $draft), $data)->assertOk();
+    $first = $this->post(route('payroll.download', [$team->id, $draft]), $data)->assertOk()->assertHeader('Cache-Control', 'no-store, private');
+    $second = $this->post(route('payroll.download', [$team->id, $draft]), $data)->assertOk();
     expect($first->getContent())->toBe($second->getContent());
     $lines = payrollCsvRows($first->getContent());
     expect(array_column($lines, 6, 2))->toBe(['EMP-001' => '3577.95', 'EMP-002' => '4027.95', 'EMP-003' => '2977.95', 'EMP-004' => '1427.95']);
@@ -244,23 +254,24 @@ it('exports stable finalised amounts and leading zeros without reflecting later 
 
 it('exports bank transfers while showing separate payments and audits added beneficiary details', function () {
     [$admin, $prior, $draft] = seedPayroll();
+    $team = $admin->currentTeam;
     $this->actingAs($admin);
-    resolvePayrollJoiner($draft);
+    resolvePayrollJoiner($team, $draft);
     $missing = $draft->rows()->firstOrFail();
     $zero = $draft->rows()->skip(1)->firstOrFail();
     $missing->update(['beneficiary' => null]);
-    $this->patch(route('payroll.adjustments', [$draft, $zero]), [
+    $this->patch(route('payroll.adjustments', [$team->id, $draft, $zero]), [
         'revision' => $draft->refresh()->revision,
         'adjustments' => [['type' => 'deduction', 'label' => 'Fictional offset', 'amount' => '3827.95']],
     ])->assertSessionHasNoErrors();
-    $this->patch(route('payroll.statutory', [$draft, $zero]), [
+    $this->patch(route('payroll.statutory', [$team->id, $draft, $zero]), [
         'revision' => $draft->refresh()->revision,
         'statutory' => statutoryInput(),
     ])->assertSessionHasNoErrors();
-    $this->post(route('payroll.finalise', $draft), ['revision' => $draft->refresh()->revision, 'comparison_id' => $prior->id])
+    $this->post(route('payroll.finalise', [$team->id, $draft]), ['revision' => $draft->refresh()->revision, 'comparison_id' => $prior->id])
         ->assertSessionHasNoErrors();
 
-    $batch = $this->get(route('payroll.payment', $draft))->inertiaProps('batch');
+    $batch = $this->get(route('payroll.payment', [$team->id, $draft]))->inertiaProps('batch');
     expect($batch['excluded'])->toBe(['Daniel Wong']);
     expect($batch['outsideTransfers'])->toBe([
         ['row_id' => $missing->id, 'code' => 'EMP-001', 'name' => 'Nur Aina Salleh', 'net' => 357_795],
@@ -268,12 +279,12 @@ it('exports bank transfers while showing separate payments and audits added bene
     expect($batch['outsideTransferTotal'])->toBe(357_795);
     expect($batch['total'])->toBe(440_590);
     $payment = ['payment_date' => '2026-11-30', 'batch_version' => $batch['version']];
-    $preview = $this->post(route('payroll.download', $draft), $payment)->assertOk();
+    $preview = $this->post(route('payroll.download', [$team->id, $draft]), $payment)->assertOk();
     expect(array_keys(payrollCsvRows($preview->getContent())))->toBe(['EMP-003', 'EMP-004']);
     $this->assertDatabaseCount('payroll_export_events', 1);
 
     $beneficiary = ['name' => '=1+1', 'bank' => 'CIMB Bank', 'account' => '000012340000', 'id_type' => 'Demo', 'id_number' => '000009'];
-    $this->post(route('payroll.correct', [$draft, $missing]), [
+    $this->post(route('payroll.correct', [$team->id, $draft, $missing]), [
         ...$payment, 'beneficiary' => $beneficiary, 'reason' => 'Client confirmed replacement details.',
     ])->assertSessionHasNoErrors();
     expect($missing->refresh()->beneficiary)->toBeNull();
@@ -282,11 +293,11 @@ it('exports bank transfers while showing separate payments and audits added bene
     expect(Crypt::decrypt($correction->before))->toBeNull();
     expect(Crypt::decrypt($correction->after))->toEqual($beneficiary);
 
-    $this->post(route('payroll.download', $draft), $payment)->assertSessionHasErrors('batch');
-    $batch = $this->get(route('payroll.payment', $draft))->inertiaProps('batch');
+    $this->post(route('payroll.download', [$team->id, $draft]), $payment)->assertSessionHasErrors('batch');
+    $batch = $this->get(route('payroll.payment', [$team->id, $draft]))->inertiaProps('batch');
     expect($batch['outsideTransfers'])->toBeEmpty();
     expect($batch['total'])->toBe(798_385);
-    $export = $this->post(route('payroll.download', $draft), [...$payment, 'batch_version' => $batch['version']])->assertOk();
+    $export = $this->post(route('payroll.download', [$team->id, $draft]), [...$payment, 'batch_version' => $batch['version']])->assertOk();
     $rows = payrollCsvRows($export->getContent());
     expect($rows)->toHaveCount(3)->not->toHaveKey('EMP-002');
     expect($rows['EMP-001'][3])->toBe("'=1+1");
@@ -295,36 +306,37 @@ it('exports bank transfers while showing separate payments and audits added bene
 
 it('finalises and issues a payslip when the only employee has no bank account', function () {
     $admin = User::factory()->create(['is_payroll_admin' => true]);
-    PayrollEmployer::factory()->create(['id' => PayrollEmployer::ID]);
+    $team = $admin->currentTeam;
+    PayrollEmployer::factory()->for($team)->create();
     $this->actingAs($admin);
 
-    $this->post(route('payroll.employees.store'), [
+    $this->post(route('payroll.employees.store', ['payroll_team' => $team]), [
         'code' => 'EMP-001',
         'name' => 'Mira Liew',
         'starts_on' => '2026-12-01',
         'salary' => '4200.00',
         'recurring' => [],
     ])->assertSessionHasNoErrors();
-    $this->get(route('payroll.directory'))->assertInertia(fn ($page) => $page
+    $this->get(route('payroll.directory', ['payroll_team' => $team]))->assertInertia(fn ($page) => $page
         ->where('employees.0.bank', null)->where('employees.0.account', null));
 
-    $this->post(route('payroll.store'), ['month' => '2026-12'])->assertSessionHasNoErrors();
+    $this->post(route('payroll.store', ['payroll_team' => $team]), ['month' => '2026-12'])->assertSessionHasNoErrors();
     $run = PayrollRun::query()->sole();
     $row = $run->rows()->sole();
-    $this->patch(route('payroll.statutory', [$run, $row]), [
+    $this->patch(route('payroll.statutory', [$team->id, $run, $row]), [
         'revision' => $run->revision,
         'statutory' => array_fill_keys(array_keys(PayrollCalculator::STATUTORY), ['basis' => 'not_applicable']),
     ])->assertSessionHasNoErrors();
-    $this->post(route('payroll.finalise', $run), ['revision' => $run->refresh()->revision])
+    $this->post(route('payroll.finalise', [$team->id, $run]), ['revision' => $run->refresh()->revision])
         ->assertSessionHasNoErrors();
 
-    $this->get(route('payroll.payslip', [$run, $row]))->assertOk();
-    $batch = $this->get(route('payroll.payment', $run))->inertiaProps('batch');
+    $this->get(route('payroll.payslip', [$team->id, $run, $row]))->assertOk();
+    $batch = $this->get(route('payroll.payment', [$team->id, $run]))->inertiaProps('batch');
     expect($batch['recipients'])->toBeEmpty();
     expect($batch['total'])->toBe(0);
     expect($batch['outsideTransferTotal'])->toBe(420_000);
     expect($batch['outsideTransfers'][0]['name'])->toBe('Mira Liew');
-    $this->post(route('payroll.download', $run), [
+    $this->post(route('payroll.download', [$team->id, $run]), [
         'payment_date' => '2026-12-31',
         'batch_version' => $batch['version'],
     ])->assertSessionHasErrors(['batch' => 'No bank transfers to download.']);
@@ -333,17 +345,18 @@ it('finalises and issues a payslip when the only employee has no bank account', 
 
 it('rejects negative pay even when all amounts are verified', function () {
     [$admin, $prior, $draft] = seedPayroll();
+    $team = $admin->currentTeam;
     $this->actingAs($admin);
-    resolvePayrollJoiner($draft);
+    resolvePayrollJoiner($team, $draft);
     $row = $draft->rows()->firstOrFail();
-    $this->patch(route('payroll.adjustments', [$draft, $row]), [
+    $this->patch(route('payroll.adjustments', [$team->id, $draft, $row]), [
         'revision' => $draft->refresh()->revision,
         'adjustments' => [['type' => 'deduction', 'label' => 'Fictional excess', 'amount' => '4500.00']],
     ])->assertSessionHasNoErrors();
-    $this->patch(route('payroll.statutory', [$draft, $row]), [
+    $this->patch(route('payroll.statutory', [$team->id, $draft, $row]), [
         'revision' => $draft->refresh()->revision, 'statutory' => statutoryInput(),
     ])->assertSessionHasNoErrors();
-    $this->post(route('payroll.finalise', $draft), ['revision' => $draft->refresh()->revision, 'comparison_id' => $prior->id])
+    $this->post(route('payroll.finalise', [$team->id, $draft]), ['revision' => $draft->refresh()->revision, 'comparison_id' => $prior->id])
         ->assertSessionHasErrors('run');
     expect($draft->refresh()->finalised_at)->toBeNull();
 });
@@ -367,22 +380,24 @@ it('serializes simultaneous finalisation attempts against the same sqlite run', 
     $setup = new Process([PHP_BINARY, '-r', $boot.<<<'CODE'
 
         Illuminate\Support\Facades\Artisan::call('migrate', ['--force' => true]);
-        App\Models\PayrollEmployer::factory()->create(['id' => 1]);
-        App\Models\PayrollEmployee::factory()->create(['payroll_employer_id' => 1]);
-        $run = $payroll->create('2026-11-01');
-        $payroll->revise($run->id, $run->rows()->sole()->id, 0, fn ($inputs) =>
+        $team = App\Models\Team::factory()->create();
+        $employer = App\Models\PayrollEmployer::factory()->for($team)->create();
+        App\Models\PayrollEmployee::factory()->create(['payroll_employer_id' => $employer->id]);
+        $run = $payroll->create($team, '2026-11-01');
+        $payroll->revise($team, $run->id, $run->rows()->sole()->id, 0, fn ($inputs) =>
             [...$inputs, 'statutory' => Database\Seeders\PayrollDemoSeeder::fictionalStatutory(1)]
         );
         CODE], base_path(), $env, timeout: 15);
 
     $finalise = <<<'CODE'
 
-        $run = $payroll->finalise(1, 1, (int) $argv[1], null);
+        $run = $payroll->finalise($team, 1, 1, (int) $argv[1], null);
         echo $run->finalised_by.':'.$run->finalised_at->toISOString();
         CODE;
     $first = new Process([PHP_BINARY, '-r', $boot.<<<'CODE'
 
-        $payroll->locked(function () use ($payroll, $argv) {
+        $team = App\Models\Team::query()->sole();
+        $payroll->locked($team, function () use ($team, $payroll, $argv) {
             echo "locked\n";
             $deadline = microtime(true) + 8;
             while (! is_file($argv[2]) && microtime(true) < $deadline) {
@@ -392,6 +407,7 @@ it('serializes simultaneous finalisation attempts against the same sqlite run', 
         });', '11', $release], base_path(), $env, timeout: 15);
     $second = new Process([PHP_BINARY, '-r', $boot.<<<'CODE'
 
+        $team = App\Models\Team::query()->sole();
         echo "started\n";
         CODE.$finalise, '12'], base_path(), $env, timeout: 15);
 
@@ -421,8 +437,9 @@ it('serializes simultaneous finalisation attempts against the same sqlite run', 
 
 it('maintains employee settings privately and rolls back worksheet creation for an empty month', function () {
     [$admin] = seedPayroll();
+    $team = $admin->currentTeam;
     $this->actingAs($admin);
-    $this->post(route('payroll.store'), ['month' => '2020-01'])->assertSessionHasErrors('month');
+    $this->post(route('payroll.store', ['payroll_team' => $team]), ['month' => '2020-01'])->assertSessionHasErrors('month');
     $this->assertDatabaseMissing('payroll_runs', ['period' => '2020-01-01']);
 
     $data = [
@@ -441,22 +458,234 @@ it('maintains employee settings privately and rolls back worksheet creation for 
         ],
     ];
     $wrongAccount = [...$data['beneficiary'], 'account' => 'ABC'];
-    $this->post(route('payroll.employees.store'), [...$data, 'beneficiary' => $wrongAccount])
+    $this->post(route('payroll.employees.store', ['payroll_team' => $team]), [...$data, 'beneficiary' => $wrongAccount])
         ->assertSessionHasErrors('beneficiary.account')->assertSessionMissing('_old_input.beneficiary');
 
-    $this->post(route('payroll.employees.store'), $data)->assertSessionHasNoErrors();
+    $this->post(route('payroll.employees.store', ['payroll_team' => $team]), $data)->assertSessionHasNoErrors();
     $employee = PayrollEmployee::query()->where('code', 'EMP-005')->sole();
     expect($employee->getRawOriginal('beneficiary'))->not->toContain('001234567890', '0000123');
-    $this->get(route('payroll.directory'))->assertInertia(fn ($page) => $page
+    $this->get(route('payroll.directory', ['payroll_team' => $team]))->assertInertia(fn ($page) => $page
         ->component('payroll/directory')->where('employees.4.account', '•••• 7890')->missing('employees.4.beneficiary'));
 
-    $this->put(route('payroll.employees.update', $employee), [...$data, 'salary' => '4400.12', 'beneficiary' => null])
+    $this->put(route('payroll.employees.update', [$team->id, $employee]), [...$data, 'salary' => '4400.12', 'beneficiary' => null])
         ->assertSessionHasNoErrors();
     expect($employee->refresh()->beneficiary['id_number'])->toBe('0000123');
 
-    $this->post(route('payroll.store'), ['month' => '2026-12'])->assertSessionHasNoErrors();
+    $this->post(route('payroll.store', ['payroll_team' => $team]), ['month' => '2026-12'])->assertSessionHasNoErrors();
     $run = PayrollRun::query()->where('period', '2026-12-01')->sole();
     $inputs = $run->rows()->where('payroll_employee_id', $employee->id)->sole()->inputs;
     expect($inputs['salary_sen'])->toBe(440_012);
     expect($inputs['recurring'][0]['sen'])->toBe(4_001);
 });
+
+it('keeps employer details, employee codes and worksheet months separate when switching teams', function () {
+    [$admin, , $teamARun] = seedPayroll();
+    $teamA = $admin->currentTeam;
+    $teamB = Team::factory()->create(['name' => 'Team B']);
+    $teamB->members()->attach($admin, ['role' => TeamRole::Owner]);
+    $employee = [
+        'code' => 'EMP-001',
+        'name' => 'Team B Employee',
+        'starts_on' => '2026-01-01',
+        'salary' => '4000.00',
+        'recurring' => [],
+    ];
+
+    $this->actingAs($admin)
+        ->post(route('teams.switch', $teamB), ['payroll' => true])
+        ->assertRedirect(route('payroll.index', ['payroll_team' => $teamB]));
+    $this->get(route('payroll.index', ['payroll_team' => $teamB]))
+        ->assertInertia(fn ($page) => $page
+            ->where('payrollTeam.id', $teamB->id)
+            ->where('employer', null)
+            ->where('run', null)
+            ->has('rows', 0));
+
+    $this->put(route('payroll.employer', ['payroll_team' => $teamB]), [
+        'name' => 'Team B Employer',
+        'work_location' => 'Kuching',
+        'jurisdiction' => 'Sarawak',
+        'team_id' => $teamA->id,
+    ])->assertSessionHasNoErrors();
+    $this->post(route('payroll.employees.store', ['payroll_team' => $teamB]), $employee)->assertSessionHasNoErrors();
+    $this->post(route('payroll.store', ['payroll_team' => $teamB]), ['month' => '2026-11'])->assertSessionHasNoErrors();
+
+    $employerB = $teamB->payrollEmployer()->firstOrFail();
+    $this->assertDatabaseHas('payroll_employees', [
+        'payroll_employer_id' => $employerB->id,
+        'code' => 'EMP-001',
+        'name' => 'Team B Employee',
+    ]);
+    $this->get(route('payroll.directory', ['payroll_team' => $teamB]))->assertInertia(fn ($page) => $page
+        ->where('employer.name', 'Team B Employer')
+        ->has('employees', 1)
+        ->where('employees.0.name', 'Team B Employee'));
+    $this->get(route('payroll.index', ['payroll_team' => $teamB]))->assertInertia(fn ($page) => $page
+        ->where('run.id', $employerB->runs()->sole()->id)
+        ->where('previous', null)
+        ->has('months', 1)
+        ->has('rows', 1)
+        ->where('rows.0.inputs.name', 'Team B Employee'));
+    $this->get(route('payroll.directory', ['payroll_team' => $teamA]))->assertInertia(fn ($page) => $page
+        ->where('payrollTeam.id', $teamA->id)
+        ->has('employees', 4)
+        ->where('employees.0.name', 'Nur Aina Salleh'));
+    expect($admin->refresh()->current_team_id)->toBe($teamB->id);
+
+    $this->post(route('teams.switch', $teamA), ['payroll' => true])
+        ->assertRedirect(route('payroll.index', ['payroll_team' => $teamA]));
+    $this->get(route('payroll.index', ['payroll_team' => $teamA]))->assertInertia(fn ($page) => $page
+        ->where('payrollTeam.id', $teamA->id)
+        ->where('employer.name', 'Pandan Studio Sdn. Bhd.')
+        ->where('run.id', $teamARun->id)
+        ->has('rows', 4)
+        ->where('rows.0.inputs.name', 'Nur Aina Salleh'));
+});
+
+it('returns 404 for another teams payroll records even when the administrator belongs to both teams', function () {
+    [$admin, $finalised, $draft] = seedPayroll();
+    $team = Team::factory()->create();
+    $team->members()->attach($admin, ['role' => TeamRole::Admin]);
+    PayrollEmployer::factory()->for($team)->create();
+    $row = $finalised->rows()->firstOrFail();
+    $draftRow = $draft->rows()->firstOrFail();
+    $originalRevision = $draft->revision;
+    $payment = ['payment_date' => '2026-10-31', 'batch_version' => str_repeat('0', 64)];
+
+    $this->actingAs($admin);
+    $this->get(route('payroll.directory', ['payroll_team' => $team]))->assertOk();
+    $this->get(route('payroll.payslip', [$team->id, $finalised, $row]))->assertNotFound();
+    $this->get(route('payroll.payment', [$team->id, $finalised]))->assertNotFound();
+    $this->post(route('payroll.download', [$team->id, $finalised]), $payment)->assertNotFound();
+    $this->post(route('payroll.correct', [$team->id, $finalised, $row]), [
+        ...$payment,
+        'reason' => 'Bank details reviewed.',
+        'beneficiary' => $row->beneficiary,
+    ])->assertNotFound();
+    $this->put(route('payroll.employees.update', [$team->id, $row->payroll_employee_id]), [])->assertNotFound();
+    $this->patch(route('payroll.adjustments', [$team->id, $draft, $draftRow]), [
+        'revision' => $draft->revision,
+        'adjustments' => [],
+    ])->assertNotFound();
+    $this->patch(route('payroll.statutory', [$team->id, $draft, $draftRow]), [
+        'revision' => $draft->revision,
+        'statutory' => statutoryInput(),
+    ])->assertNotFound();
+    $this->post(route('payroll.finalise', [$team->id, $draft]), ['revision' => $draft->revision])->assertNotFound();
+    $this->delete(route('payroll.destroy', [$team->id, $draft]), [
+        'revision' => $draft->revision,
+        'finalised' => false,
+    ])->assertNotFound();
+
+    expect($draft->refresh()->finalised_at)->toBeNull();
+    expect($draft->trashed())->toBeFalse();
+    expect($draft->revision)->toBe($originalRevision);
+    $this->assertDatabaseCount('payroll_export_events', 0);
+    $this->assertDatabaseCount('payroll_beneficiary_corrections', 0);
+});
+
+it('forbids a payroll administrator from opening a team they cannot administer', function (?TeamRole $role) {
+    $admin = User::factory()->create(['is_payroll_admin' => true]);
+    $team = Team::factory()->create();
+
+    if ($role !== null) {
+        $team->members()->attach($admin, ['role' => $role]);
+    }
+
+    $this->actingAs($admin)
+        ->get(route('payroll.index', ['payroll_team' => $team]))
+        ->assertForbidden();
+})->with(['outside the team' => [null], 'ordinary team member' => [TeamRole::Member]]);
+
+it('preserves legacy payroll records without exposing them in a team', function () {
+    $admin = User::factory()->create(['is_payroll_admin' => true]);
+    $legacyEmployer = PayrollEmployer::factory()->create(['team_id' => null]);
+    PayrollEmployee::factory()->create(['payroll_employer_id' => $legacyEmployer->id]);
+    $team = $admin->currentTeam;
+
+    $this->actingAs($admin)->get(route('payroll.directory', ['payroll_team' => $team]))
+        ->assertInertia(fn ($page) => $page->where('employer', null)->has('employees', 0));
+
+    $this->assertDatabaseHas('payroll_employers', ['id' => $legacyEmployer->id, 'team_id' => null]);
+});
+
+it('only shares payroll validation errors with the team that generated them', function (bool $sameTeam) {
+    [$admin, $prior, $draft] = seedPayroll();
+    $teamA = $admin->currentTeam;
+    $teamB = Team::factory()->create();
+    $teamB->members()->attach($admin, ['role' => TeamRole::Owner]);
+
+    $this->actingAs($admin)->post(route('payroll.finalise', [$teamA->id, $draft]), [
+        'revision' => $draft->revision,
+        'comparison_id' => $prior->id,
+    ])->assertSessionHasErrors('run')->assertSessionHas('payroll_error_team_id', $teamA->id);
+
+    $team = $sameTeam ? $teamA : $teamB;
+    $response = $this->withCookie(config('session.cookie'), session()->getId())
+        ->get(route('payroll.index', ['payroll_team' => $team]));
+    $response->assertInertia(fn ($page) => $sameTeam
+        ? $page->where('errors.run', fn (string $message) => str_contains($message, 'Ethan anak Jali'))
+        : $page->missing('errors.run'));
+})->with(['same team' => true, 'different team' => false]);
+
+it('deletes a draft from the worksheet and allows the same month to be started again', function () {
+    [$admin, $prior, $draft] = seedPayroll();
+    $team = $admin->currentTeam;
+    $month = substr($draft->period, 0, 7);
+    $worksheet = route('payroll.index', ['payroll_team' => $team, 'month' => $month]);
+
+    $this->actingAs($admin)->delete(route('payroll.destroy', [$team->id, $draft]), [
+        'revision' => $draft->revision,
+        'finalised' => false,
+    ])->assertRedirect($worksheet);
+
+    $this->assertSoftDeleted($draft);
+    $this->assertNotSoftDeleted($prior);
+    $this->get($worksheet)->assertInertia(fn ($page) => $page
+        ->where('run', null)
+        ->has('rows', 0)
+        ->has('months', 1));
+
+    $this->post(route('payroll.store', ['payroll_team' => $team]), ['month' => $month])->assertRedirect($worksheet);
+    $replacement = $team->payrollEmployer()->firstOrFail()->runs()->where('period', $draft->period)->sole();
+    expect($replacement->id)->not->toBe($draft->id);
+    expect($replacement->rows()->count())->toBe(4);
+});
+
+it('removes a finalised payroll from its payment and payslip routes while retaining the audit records', function () {
+    [$admin, $prior, $draft] = seedPayroll();
+    $team = $admin->currentTeam;
+    $row = $prior->rows()->firstOrFail();
+    $month = substr($prior->period, 0, 7);
+    $payment = route('payroll.payment', [$team->id, $prior]);
+    $export = route('payroll.download', [$team->id, $prior]);
+
+    $batch = $this->actingAs($admin)->get($payment)->assertOk()->inertiaProps('batch');
+    $exportDetails = ['payment_date' => '2026-10-31', 'batch_version' => $batch['version']];
+    $this->post($export, $exportDetails)->assertOk();
+
+    $this->delete(route('payroll.destroy', [$team->id, $prior]), [
+        'revision' => $prior->revision,
+        'finalised' => true,
+    ])->assertRedirect(route('payroll.index', ['payroll_team' => $team, 'month' => $month]));
+
+    $this->assertSoftDeleted($prior);
+    $this->assertModelExists($row);
+    $this->assertDatabaseHas('payroll_export_events', ['payroll_run_id' => $prior->id]);
+    $this->get($payment)->assertNotFound();
+    $this->post($export, $exportDetails)->assertNotFound();
+    $this->get(route('payroll.payslip', [$team->id, $prior, $row]))->assertNotFound();
+    $this->get(route('payroll.index', ['payroll_team' => $team, 'month' => '2026-11']))
+        ->assertInertia(fn ($page) => $page->where('run.id', $draft->id)->where('previous', null));
+});
+
+it('keeps the payroll when the delete confirmation uses an older revision or status', function (int $revisionOffset, bool $finalised) {
+    [$admin, $prior] = seedPayroll();
+
+    $this->actingAs($admin)->delete(route('payroll.destroy', [$admin->currentTeam->id, $prior]), [
+        'revision' => $prior->revision + $revisionOffset,
+        'finalised' => $finalised,
+    ])->assertSessionHasErrors(['run' => 'This payroll changed. Review it before deleting it.']);
+
+    $this->assertNotSoftDeleted($prior);
+})->with(['older revision' => [-1, true], 'draft confirmation' => [0, false]]);

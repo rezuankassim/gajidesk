@@ -11,7 +11,9 @@ class DashboardController extends Controller
 {
     public function __invoke(Request $request): Response
     {
-        $email = strtolower($request->user()->email);
+        $user = $request->user();
+        $email = strtolower($user->email);
+        $team = $user->currentTeam;
 
         $pendingInvitations = TeamInvitation::query()
             ->with(['inviter', 'team'])
@@ -33,6 +35,7 @@ class DashboardController extends Controller
 
         return Inertia::render('dashboard', [
             'pendingInvitations' => $pendingInvitations,
+            'payrollTeamId' => fn () => $team && $user->can('administer-payroll', $team) ? $team->id : null,
         ]);
     }
 }

@@ -16,16 +16,29 @@ import type { Team } from '@/types';
 
 type TeamSwitcherProps = {
     inHeader?: boolean;
+    payrollTeam?: Pick<Team, 'id' | 'name'>;
 };
 
-export function TeamSwitcher({ inHeader = false }: TeamSwitcherProps) {
+export function TeamSwitcher({
+    inHeader = false,
+    payrollTeam,
+}: TeamSwitcherProps) {
     const page = usePage();
     const isMobile = useIsMobile();
-    const currentTeam = page.props.currentTeam;
+    const currentTeam = payrollTeam ?? page.props.currentTeam;
     const teams = page.props.teams ?? [];
 
     const switchTeam = (team: Team) => {
-        const previousTeamSlug = currentTeam?.slug;
+        if (payrollTeam) {
+            router.visit(switchMethod(team.slug), {
+                data: { payroll: true },
+                preserveState: false,
+            });
+
+            return;
+        }
+
+        const previousTeamSlug = page.props.currentTeam?.slug;
 
         router.visit(switchMethod(team.slug), {
             onFinish: () => {

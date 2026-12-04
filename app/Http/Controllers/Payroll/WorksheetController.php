@@ -5,8 +5,8 @@ namespace App\Http\Controllers\Payroll;
 use App\Actions\Payroll\ManagePayroll;
 use App\Actions\Payroll\PayrollCalculator;
 use App\Http\Controllers\Controller;
-use App\Models\PayrollEmployer;
 use App\Models\PayrollRow;
+use App\Models\Team;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
@@ -18,11 +18,11 @@ use Inertia\Response;
 
 class WorksheetController extends Controller
 {
-    public function index(Request $request, ManagePayroll $payroll, PayrollCalculator $calculator): Response
+    public function index(Request $request, Team $payrollTeam, ManagePayroll $payroll, PayrollCalculator $calculator): Response
     {
         $request->validate(['month' => ['sometimes', 'date_format:Y-m']]);
         $month = $request->query('month', Date::now('Asia/Kuching')->format('Y-m'));
-        $employer = PayrollEmployer::query()->find(PayrollEmployer::ID);
+        $employer = $payrollTeam->payrollEmployer()->first();
         $run = $employer?->runs()->where('period', $month.'-01')->with('rows')->first();
         $comparison = $run ? $payroll->comparison($run) : null;
         $previousRows = $comparison['rows'] ?? [];
@@ -71,15 +71,15 @@ class WorksheetController extends Controller
         ]);
     }
 
-    public function store(Request $request, ManagePayroll $payroll): RedirectResponse
+    public function store(Request $request, Team $payrollTeam, ManagePayroll $payroll): RedirectResponse
     {
         $validated = $request->validate(['month' => ['required', 'date_format:Y-m']]);
-        $run = $payroll->create($validated['month'].'-01');
+        $run = $payroll->create($payrollTeam, $validated['month'].'-01');
 
-        return $this->worksheet($run->period);
+        return $this->worksheet($payrollTeam, $run->period);
     }
 
-    public function adjustments(Request $request, int $run, int $row, ManagePayroll $payroll): RedirectResponse
+    public function adjustments(Request $request, Team $payrollTeam, int $run, int $row, ManagePayroll $payroll): RedirectResponse
     {
         $validated = $request->validate([
             'revision' => ['required', 'integer', 'min:0'],
@@ -93,7 +93,7 @@ class WorksheetController extends Controller
             'proration_reason' => ['nullable', 'required_with:proration_amount', 'string', 'max:500'],
         ]);
 
-        $payroll->revise($run, $row, (int) $validated['revision'], function (array $inputs) use ($validated): array {
+        $payroll->revise($payrollTeam, $run, $row, (int) $validated['revision'], function (array $inputs) use ($validated): array {
             $adjustments = [];
             foreach ($validated['adjustments'] as $index => $item) {
                 if (in_array($item['type'], ['addition', 'deduction'], true) && blank($item['label'] ?? null)) {
@@ -124,7 +124,7 @@ class WorksheetController extends Controller
         return back();
     }
 
-    public function statutory(Request $request, int $run, int $row, ManagePayroll $payroll): RedirectResponse
+    public function statutory(Request $request, Team $payrollTeam, int $run, int $row, ManagePayroll $payroll): RedirectResponse
     {
         $components = PayrollCalculator::STATUTORY + PayrollCalculator::OPTIONAL_STATUTORY;
         $validated = $request->validate([
@@ -141,7 +141,7 @@ class WorksheetController extends Controller
             'statutory.*.reason.required_if' => 'Enter a source or reason for the verified amount.',
         ]);
 
-        $payroll->revise($run, $row, (int) $validated['revision'], function (array $inputs) use ($request, $validated): array {
+        $payroll->revise($payrollTeam, $run, $row, (int) $validated['revision'], function (array $inputs) use ($request, $validated): array {
             $reviews = $inputs['statutory'];
             foreach ($validated['statutory'] as $key => $entry) {
                 $amount = Arr::get($entry, 'amount');
@@ -165,20 +165,34 @@ class WorksheetController extends Controller
         return back();
     }
 
-    public function finalise(Request $request, int $run, ManagePayroll $payroll): RedirectResponse
+    public function finalise(Request $request, Team $payrollTeam, int $run, ManagePayroll $payroll): RedirectResponse
     {
         $validated = $request->validate([
             'revision' => ['required', 'integer', 'min:0'],
             'comparison_id' => ['nullable', 'integer', 'min:1'],
         ]);
-        $finalised = $payroll->finalise($run, (int) $validated['revision'], $request->user()->id, isset($validated['comparison_id']) ? (int) $validated['comparison_id'] : null);
+        $finalised = $payroll->finalise($payrollTeam, $run, (int) $validated['revision'], $request->user()->id, isset($validated['comparison_id']) ? (int) $validated['comparison_id'] : null);
 
-        return $this->worksheet($finalised->period);
+        return $this->worksheet($payrollTeam, $finalised->period);
     }
 
-    public function payslip(int $run, int $row): Response
+    public function destroy(Request $request, Team $payrollTeam, int $run, ManagePayroll $payroll): RedirectResponse
     {
-        $run = PayrollEmployer::query()->findOrFail(PayrollEmployer::ID)->runs()->whereNotNull('finalised_at')->findOrFail($run);
+        $validated = $request->validate([
+            'revision' => ['required', 'integer', 'min:0'],
+            'finalised' => ['required', 'boolean'],
+        ]);
+        $period = $payroll->delete($payrollTeam, $run, (int) $validated['revision'], $request->boolean('finalised'));
+
+        Inertia::clearHistory();
+        Inertia::flash('toast', ['type' => 'success', 'message' => 'Payroll deleted.']);
+
+        return $this->worksheet($payrollTeam, $period);
+    }
+
+    public function payslip(Team $payrollTeam, int $run, int $row): Response
+    {
+        $run = $payrollTeam->payrollEmployer()->firstOrFail()->runs()->whereNotNull('finalised_at')->findOrFail($run);
         $row = $run->rows()->findOrFail($row);
 
         return Inertia::render('payroll/payslip', [
@@ -189,8 +203,8 @@ class WorksheetController extends Controller
         ]);
     }
 
-    private function worksheet(string $period): RedirectResponse
+    private function worksheet(Team $payrollTeam, string $period): RedirectResponse
     {
-        return to_route('payroll.index', ['month' => substr($period, 0, 7)]);
+        return to_route('payroll.index', ['payroll_team' => $payrollTeam, 'month' => substr($period, 0, 7)]);
     }
 }

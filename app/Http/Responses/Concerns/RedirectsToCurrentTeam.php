@@ -10,11 +10,11 @@ trait RedirectsToCurrentTeam
 {
     protected function redirectPathForCurrentTeam(Request $request, string $redirect): string
     {
-        if ($request->user()?->is_payroll_admin) {
-            return route('payroll.index', absolute: false);
-        }
-
         $team = $this->currentTeam($request);
+
+        if ($request->user()->can('administer-payroll', $team)) {
+            return route('payroll.index', ['payroll_team' => $team], absolute: false);
+        }
 
         URL::defaults(['current_team' => $team->slug]);
 

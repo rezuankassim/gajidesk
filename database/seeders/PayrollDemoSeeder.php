@@ -42,7 +42,8 @@ class PayrollDemoSeeder extends Seeder
                 'password' => self::PASSWORD,
                 'is_payroll_admin' => true,
             ]);
-            $employer = PayrollEmployer::factory()->create(['id' => PayrollEmployer::ID]);
+            $team = $admin->currentTeam()->firstOrFail();
+            $employer = PayrollEmployer::factory()->for($team)->create();
             $current = Date::now('Asia/Kuching')->startOfMonth();
             $previous = $current->subMonth();
             $people = [
@@ -71,14 +72,14 @@ class PayrollDemoSeeder extends Seeder
                 ]);
             }
 
-            $prior = $payroll->create($previous->toDateString());
-            $draft = $payroll->create($current->toDateString());
+            $prior = $payroll->create($team, $previous->toDateString());
+            $draft = $payroll->create($team, $current->toDateString());
             foreach ([$prior, $draft] as $run) {
                 foreach ($run->rows as $row) {
                     if ($row->inputs['partial_month']) {
                         continue;
                     }
-                    $payroll->revise($run->id, $row->id, $run->refresh()->revision, function (array $inputs) use ($run, $draft, $admin): array {
+                    $payroll->revise($team, $run->id, $row->id, $run->refresh()->revision, function (array $inputs) use ($run, $draft, $admin): array {
                         if ($run->id === $draft->id && $inputs['code'] === 'EMP-002') {
                             $inputs['adjustments'] = [['type' => 'bonus', 'label' => '', 'sen' => 20_000, 'reason' => 'Demo recognition bonus']];
                         }
@@ -88,7 +89,7 @@ class PayrollDemoSeeder extends Seeder
                 }
             }
 
-            $payroll->finalise($prior->id, $prior->refresh()->revision, $admin->id, null);
+            $payroll->finalise($team, $prior->id, $prior->refresh()->revision, $admin->id, null);
         });
     }
 

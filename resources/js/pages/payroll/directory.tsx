@@ -12,6 +12,7 @@ import {
     money,
     Panel,
     selectClass,
+    usePayrollTeam,
     Workspace,
 } from '@/components/payroll/workspace';
 import type { Employer } from '@/components/payroll/workspace';
@@ -50,6 +51,7 @@ export default function Directory({
     employees: Employee[];
     jurisdictions: string[];
 }) {
+    const { id: team } = usePayrollTeam();
     const [selected, setSelected] = useState<Employee | 'new' | null>(null);
     const profile = useForm(
         employer ?? { name: '', work_location: '', jurisdiction: '' },
@@ -157,7 +159,7 @@ export default function Directory({
                         className="grid gap-4 p-5"
                         onSubmit={(event) => {
                             event.preventDefault();
-                            profile.put(saveEmployer.url(), {
+                            profile.put(saveEmployer.url(team), {
                                 preserveScroll: true,
                             });
                         }}
@@ -258,6 +260,7 @@ function EmployeeForm({
     close: () => void;
 }) {
     const [replaceBank, setReplaceBank] = useState(false);
+    const { id: team } = usePayrollTeam();
     const form = useForm({
         name: employee?.name ?? '',
         code: employee?.code ?? '',
@@ -283,8 +286,10 @@ function EmployeeForm({
                     beneficiary: replaceBank ? data.beneficiary : null,
                 }));
                 if (employee)
-                    form.put(update.url(employee.id), { onSuccess: close });
-                else form.post(store.url(), { onSuccess: close });
+                    form.put(update.url([team, employee.id]), {
+                        onSuccess: close,
+                    });
+                else form.post(store.url(team), { onSuccess: close });
             }}
         >
             <div className="grid gap-3 sm:grid-cols-2">

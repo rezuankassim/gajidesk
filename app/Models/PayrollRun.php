@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\SoftDeletes;
 
 /**
  * @phpstan-import-type PayResult from PayrollCalculator
@@ -31,7 +32,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 class PayrollRun extends Model
 {
     /** @use HasFactory<PayrollRunFactory> */
-    use HasFactory;
+    use HasFactory, SoftDeletes;
 
     /** @return HasMany<PayrollRow, $this> */
     public function rows(): HasMany
