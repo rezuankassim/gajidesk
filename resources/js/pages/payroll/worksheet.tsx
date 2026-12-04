@@ -30,6 +30,11 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
+import {
+    Collapsible,
+    CollapsibleContent,
+    CollapsibleTrigger,
+} from '@/components/ui/collapsible';
 import { Label } from '@/components/ui/label';
 import {
     Dialog,
@@ -62,8 +67,12 @@ import {
     Workspace,
 } from '@/components/payroll/workspace';
 import type { Employer, Result } from '@/components/payroll/workspace';
+import type { PayBasis } from '@/components/payroll/workspace';
+import { WorkTotalsSheet } from '@/components/payroll/work-totals-sheet';
+import type { WorkEmployee } from '@/components/payroll/work-totals-sheet';
 import {
     adjustments,
+    carryForward,
     destroy,
     directory,
     finalise,
@@ -85,6 +94,7 @@ type Review = {
     sen: number;
     reason: string | null;
     stale?: boolean;
+    carried_from?: { run_id: number; month: string };
 };
 type Row = {
     id: number;
@@ -95,6 +105,8 @@ type Row = {
         starts_on: string;
         ends_on: string | null;
         salary_sen: number;
+        pay_basis?: PayBasis;
+        work_units?: number | null;
         adjustments: Adjustment[];
         statutory: Record<string, Review>;
         proration: { sen: number; reason: string } | null;
@@ -112,6 +124,7 @@ type Props = {
     run: Run | null;
     rows: Row[];
     previous: { id: number; month: string } | null;
+    canFillMissingStatutory: boolean;
     departures: string[];
     totals: {
         headcount: number;
@@ -136,6 +149,7 @@ export default function Worksheet({
     run,
     rows,
     previous,
+    canFillMissingStatutory,
     departures,
     totals,
     statutoryLabels,
@@ -147,6 +161,7 @@ export default function Worksheet({
     const [issuesOnly, setIssuesOnly] = useState(false);
     const [selected, setSelected] = useState<number | null>(null);
     const [review, setReview] = useState(false);
+    const [workOpen, setWorkOpen] = useState(false);
     const [period, setPeriod] = useState(month);
     const createForm = useForm({ month });
     const finalizeForm = useForm({
@@ -155,6 +170,26 @@ export default function Worksheet({
     });
     const row = rows.find((employee) => employee.id === selected);
     const finalised = Boolean(run?.finalised_at);
+    const workEmployees = rows.flatMap<WorkEmployee>(({ id, inputs }) => {
+        if (inputs.pay_basis !== 'daily' && inputs.pay_basis !== 'hourly')
+            return [];
+
+        return [
+            {
+                id,
+                name: inputs.name,
+                code: inputs.code,
+                basis: inputs.pay_basis,
+                rate: inputs.salary_sen,
+                units: inputs.work_units ?? null,
+            },
+        ];
+    });
+    const employeesWithCarriedAmounts = rows.filter((employee) =>
+        Object.values(employee.inputs.statutory).some(
+            (entry) => entry.carried_from,
+        ),
+    ).length;
     const reviewedAmount = (employee: Row, side: 'employer' | 'employee') =>
         Object.keys(statutoryLabels)
             .filter((key) => key.endsWith('_' + side))
@@ -302,6 +337,17 @@ export default function Worksheet({
                                         </DialogDescription>
                                     </DialogHeader>
                                     <PayTotals totals={totals} />
+                                    {employeesWithCarriedAmounts > 0 && (
+                                        <p className="text-sm text-muted-foreground">
+                                            Finalising confirms the statutory
+                                            amounts carried forward for{' '}
+                                            {employeesWithCarriedAmounts}{' '}
+                                            {employeesWithCarriedAmounts === 1
+                                                ? 'employee'
+                                                : 'employees'}
+                                            .
+                                        </p>
+                                    )}
                                     {totalNote && (
                                         <p className="text-sm text-muted-foreground">
                                             {totalNote}
@@ -353,7 +399,7 @@ export default function Worksheet({
                     <div className="grid justify-items-start gap-3 p-5">
                         <p className="text-sm text-muted-foreground">
                             {employer
-                                ? 'Create the worksheet using employee salaries and recurring items.'
+                                ? 'Start with directory pay rates and recurring items. Enter worked totals for daily and hourly employees.'
                                 : 'Add the company and employees before you create a worksheet.'}
                         </p>
                         {employer ? (
@@ -386,7 +432,7 @@ export default function Worksheet({
                                 title: 'Employees',
                                 tone: 'bg-muted text-muted-foreground',
                                 value: totals.headcount,
-                                note: 'Monthly salaried employees',
+                                note: 'Employees in this worksheet',
                             },
                             {
                                 icon: Wallet,
@@ -409,7 +455,9 @@ export default function Worksheet({
                                 value: totals.issues,
                                 note: totals.issues
                                     ? 'Open flagged rows to resolve pay'
-                                    : 'All employees reviewed',
+                                    : finalised
+                                      ? 'All employees reviewed'
+                                      : 'Ready to finalise',
                             },
                         ].map(({ icon: Icon, title, value, note, tone }) => (
                             <Card className="gap-3 py-4" key={title}>
@@ -444,6 +492,27 @@ export default function Worksheet({
                         title="Payroll worksheet"
                         action={
                             <div className="flex flex-wrap items-center gap-2">
+                                {!finalised && workEmployees.length > 0 && (
+                                    <WorkTotalsSheet
+                                        key={run.id}
+                                        employees={workEmployees}
+                                        run={run}
+                                        month={month}
+                                        open={workOpen}
+                                        onOpenChange={setWorkOpen}
+                                    />
+                                )}
+                                {!finalised && (
+                                    <FillStatutoryDialog
+                                        key={run.id}
+                                        run={run}
+                                        source={
+                                            canFillMissingStatutory
+                                                ? previous
+                                                : null
+                                        }
+                                    />
+                                )}
                                 <div className="relative">
                                     <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground" />
                                     <Input
@@ -569,9 +638,15 @@ export default function Worksheet({
                                                     .length ? (
                                                     <button
                                                         onClick={() =>
-                                                            setSelected(
-                                                                employee.id,
+                                                            needsWorkTotals(
+                                                                employee,
                                                             )
+                                                                ? setWorkOpen(
+                                                                      true,
+                                                                  )
+                                                                : setSelected(
+                                                                      employee.id,
+                                                                  )
                                                         }
                                                         aria-label={`Review ${employee.inputs.name}`}
                                                     >
@@ -579,7 +654,16 @@ export default function Worksheet({
                                                             className="payroll-warning"
                                                             variant="outline"
                                                         >
-                                                            Needs review
+                                                            {needsWorkTotals(
+                                                                employee,
+                                                            )
+                                                                ? employee
+                                                                      .inputs
+                                                                      .pay_basis ===
+                                                                  'daily'
+                                                                    ? 'Enter days'
+                                                                    : 'Enter hours'
+                                                                : 'Needs review'}
                                                         </Badge>
                                                     </button>
                                                 ) : finalised ? (
@@ -752,11 +836,17 @@ export default function Worksheet({
                                         >
                                             <span>
                                                 {item.label}
-                                                {item.reason && (
-                                                    <span className="block text-xs text-muted-foreground">
-                                                        {item.reason}
-                                                    </span>
-                                                )}
+                                                <PayLineReason
+                                                    review={
+                                                        row.inputs.statutory[
+                                                            item.key
+                                                        ]
+                                                    }
+                                                    reason={
+                                                        item.detail ??
+                                                        item.reason
+                                                    }
+                                                />
                                             </span>
                                             <span className="whitespace-nowrap tabular-nums">
                                                 {money(
@@ -811,13 +901,27 @@ export default function Worksheet({
                                         run={run}
                                         labels={adjustmentLabels}
                                     />
-                                    <StatutoryEditor
-                                        key={`review-${row.id}`}
-                                        row={row}
-                                        run={run}
-                                        labels={statutoryLabels}
-                                        optionalLabels={optionalStatutoryLabels}
-                                    />
+                                    {needsWorkTotals(row) ? (
+                                        <Button
+                                            variant="outline"
+                                            onClick={() => {
+                                                setSelected(null);
+                                                setWorkOpen(true);
+                                            }}
+                                        >
+                                            Enter days and hours
+                                        </Button>
+                                    ) : (
+                                        <StatutoryEditor
+                                            key={`review-${row.id}`}
+                                            row={row}
+                                            run={run}
+                                            labels={statutoryLabels}
+                                            optionalLabels={
+                                                optionalStatutoryLabels
+                                            }
+                                        />
+                                    )}
                                 </>
                             )}
                         </div>
@@ -825,6 +929,118 @@ export default function Worksheet({
                 )}
             </Sheet>
         </Workspace>
+    );
+}
+
+function needsWorkTotals(row: Row) {
+    return (
+        (row.inputs.pay_basis === 'daily' ||
+            row.inputs.pay_basis === 'hourly') &&
+        row.inputs.work_units == null
+    );
+}
+
+function PayLineReason({
+    review,
+    reason,
+}: {
+    review?: Review;
+    reason: string | null;
+}) {
+    const detail = review?.carried_from
+        ? [
+              `Carried from ${monthName(review.carried_from.month)}`,
+              review.basis === 'not_applicable' ? 'Not applicable' : null,
+              review.reason,
+          ]
+              .filter(Boolean)
+              .join(' · ')
+        : reason;
+
+    return (
+        detail && (
+            <span className="block text-xs text-muted-foreground">
+                {detail}
+            </span>
+        )
+    );
+}
+
+function FillStatutoryDialog({
+    run,
+    source,
+}: {
+    run: Run;
+    source: Props['previous'];
+}) {
+    const { id: team } = usePayrollTeam();
+    const [sourceMonth, setSourceMonth] = useState<string | null>(null);
+    const form = useForm({
+        revision: run.revision,
+        source_id: source?.id ?? 0,
+    });
+
+    return (
+        <Dialog
+            open={sourceMonth !== null}
+            onOpenChange={(nextOpen) => {
+                if (form.processing) return;
+
+                form.clearErrors();
+                if (nextOpen && source) {
+                    form.setData({
+                        revision: run.revision,
+                        source_id: source.id,
+                    });
+                    setSourceMonth(source.month);
+                } else {
+                    setSourceMonth(null);
+                }
+            }}
+        >
+            {source && (
+                <DialogTrigger asChild>
+                    <Button variant="outline">
+                        Fill missing statutory amounts
+                    </Button>
+                </DialogTrigger>
+            )}
+            <DialogContent className="payroll-theme sm:max-w-md">
+                <DialogHeader>
+                    <DialogTitle>Fill missing statutory amounts</DialogTitle>
+                    <DialogDescription>
+                        Use amounts from {sourceMonth && monthName(sourceMonth)}{' '}
+                        to fill blank entries. Saved entries will be kept.
+                    </DialogDescription>
+                </DialogHeader>
+                <Errors errors={form.errors} />
+                <DialogFooter>
+                    <DialogClose asChild>
+                        <Button variant="outline" disabled={form.processing}>
+                            Cancel
+                        </Button>
+                    </DialogClose>
+                    <Button
+                        disabled={
+                            form.processing ||
+                            form.data.revision !== run.revision ||
+                            form.data.source_id !== source?.id
+                        }
+                        onClick={() => {
+                            form.post(carryForward.url([team, run.id]), {
+                                preserveScroll: true,
+                                onSuccess: () => setSourceMonth(null),
+                            });
+                        }}
+                    >
+                        {form.processing && (
+                            <Spinner data-icon="inline-start" />
+                        )}
+                        Fill missing amounts
+                    </Button>
+                </DialogFooter>
+            </DialogContent>
+        </Dialog>
     );
 }
 
@@ -959,43 +1175,44 @@ function AdjustmentEditor({
             }}
         >
             <h3 className="text-sm font-semibold">Monthly adjustments</h3>
-            {row.inputs.partial_month && (
-                <div className="grid gap-3 rounded-lg border p-3">
-                    <div className="text-sm">
-                        <strong>Partial month</strong>
-                        <p className="text-xs text-muted-foreground">
-                            Employment: {row.inputs.starts_on}
-                            {row.inputs.ends_on
-                                ? ` to ${row.inputs.ends_on}`
-                                : ''}{' '}
-                            · Monthly basic {money(row.inputs.salary_sen)}
-                        </p>
+            {(row.inputs.pay_basis ?? 'monthly') === 'monthly' &&
+                row.inputs.partial_month && (
+                    <div className="grid gap-3 rounded-lg border p-3">
+                        <div className="text-sm">
+                            <strong>Partial month</strong>
+                            <p className="text-xs text-muted-foreground">
+                                Employment: {row.inputs.starts_on}
+                                {row.inputs.ends_on
+                                    ? ` to ${row.inputs.ends_on}`
+                                    : ''}{' '}
+                                · Monthly basic {money(row.inputs.salary_sen)}
+                            </p>
+                        </div>
+                        <Field label="Verified prorated basic pay (RM)">
+                            <Input
+                                inputMode="decimal"
+                                value={form.data.proration_amount}
+                                onChange={(event) =>
+                                    form.setData(
+                                        'proration_amount',
+                                        event.target.value,
+                                    )
+                                }
+                            />
+                        </Field>
+                        <Field label="Proration explanation">
+                            <Input
+                                value={form.data.proration_reason}
+                                onChange={(event) =>
+                                    form.setData(
+                                        'proration_reason',
+                                        event.target.value,
+                                    )
+                                }
+                            />
+                        </Field>
                     </div>
-                    <Field label="Verified prorated basic pay (RM)">
-                        <Input
-                            inputMode="decimal"
-                            value={form.data.proration_amount}
-                            onChange={(event) =>
-                                form.setData(
-                                    'proration_amount',
-                                    event.target.value,
-                                )
-                            }
-                        />
-                    </Field>
-                    <Field label="Proration explanation">
-                        <Input
-                            value={form.data.proration_reason}
-                            onChange={(event) =>
-                                form.setData(
-                                    'proration_reason',
-                                    event.target.value,
-                                )
-                            }
-                        />
-                    </Field>
-                </div>
-            )}
+                )}
             {form.data.adjustments.map((item, i) => {
                 const change = (key: keyof typeof item, value: string) =>
                     form.setData(
@@ -1121,17 +1338,53 @@ function AdjustmentEditor({
     );
 }
 
-function StatutoryEditor({
-    row,
-    run,
-    labels,
-    optionalLabels,
-}: {
+type StatutoryEditorProps = {
     row: Row;
     run: Run;
     labels: Record<string, string>;
     optionalLabels: Record<string, string>;
-}) {
+};
+
+function StatutoryEditor(props: StatutoryEditorProps) {
+    const { row, labels } = props;
+    const needsStatutoryReview =
+        Object.keys(labels).some((key) => !row.inputs.statutory[key]) ||
+        Object.entries(row.inputs.statutory).some(
+            ([key, entry]) =>
+                entry.stale && (key in labels || entry.basis === 'verified'),
+        );
+
+    return (
+        <Collapsible
+            className="grid gap-3 border-t pt-4"
+            defaultOpen={needsStatutoryReview}
+        >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold">
+                    Statutory verification
+                </h3>
+                <CollapsibleTrigger asChild>
+                    <Button variant="outline" size="sm">
+                        Edit statutory amounts
+                    </Button>
+                </CollapsibleTrigger>
+            </div>
+            <CollapsibleContent
+                forceMount
+                className="data-[state=closed]:hidden"
+            >
+                <StatutoryForm {...props} />
+            </CollapsibleContent>
+        </Collapsible>
+    );
+}
+
+function StatutoryForm({
+    row,
+    run,
+    labels,
+    optionalLabels,
+}: StatutoryEditorProps) {
     const { id: team } = usePayrollTeam();
     const components = { ...labels, ...optionalLabels };
     const form = useForm({
@@ -1160,11 +1413,21 @@ function StatutoryEditor({
 
     return (
         <form
-            className="grid gap-3 border-t pt-4"
+            className="grid gap-3"
             onSubmit={(event) => {
                 event.preventDefault();
                 const element = event.currentTarget;
-                form.transform((data) => ({ ...data, revision: run.revision }));
+                form.transform((data) => ({
+                    revision: run.revision,
+                    statutory: Object.fromEntries(
+                        Object.entries(data.statutory).filter(
+                            ([key, entry]) =>
+                                !(key in optionalLabels) ||
+                                entry.basis !== 'not_applicable' ||
+                                row.inputs.statutory[key],
+                        ),
+                    ),
+                }));
                 form.patch(statutory.url([team, run.id, row.id]), {
                     preserveScroll: true,
                     onSuccess: () => setSaved(true),
@@ -1179,10 +1442,9 @@ function StatutoryEditor({
                 });
             }}
         >
-            <h3 className="text-sm font-semibold">Statutory verification</h3>
             <p className="text-sm text-muted-foreground">
-                Enter verified amounts. Check PCB / MTD or SKBBK if the
-                deduction applies to this employee this month.
+                Verify any flagged amounts and update deductions or
+                contributions that changed this month.
             </p>
             {Object.entries(components).map(([key, label]) => {
                 const entry = form.data.statutory[key];
@@ -1193,6 +1455,7 @@ function StatutoryEditor({
                 const basisError = form.errors[`statutory.${key}.basis`];
                 const amountError = form.errors[`statutory.${key}.amount`];
                 const reasonError = form.errors[`statutory.${key}.reason`];
+                const carriedFrom = row.inputs.statutory[key]?.carried_from;
                 const change = (patch: Partial<typeof entry>) => {
                     setSaved(false);
                     form.clearErrors(
@@ -1247,6 +1510,12 @@ function StatutoryEditor({
                                     row.inputs.statutory[key]?.stale && (
                                         <Badge variant="outline">Recheck</Badge>
                                     )}
+                                {!enabled && carriedFrom && (
+                                    <span className="text-xs font-normal text-muted-foreground">
+                                        Carried from{' '}
+                                        {monthName(carriedFrom.month)}
+                                    </span>
+                                )}
                             </span>
                         </legend>
                         {enabled && (

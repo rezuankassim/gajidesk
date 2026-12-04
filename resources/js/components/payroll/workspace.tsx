@@ -29,7 +29,16 @@ export type Item = {
     bucket: string;
     sen: number;
     reason: string | null;
+    detail?: string;
 };
+
+export const payBasisOptions = {
+    monthly: { label: 'Monthly', unit: 'month' },
+    daily: { label: 'Daily', unit: 'day' },
+    hourly: { label: 'Hourly', unit: 'hour' },
+} as const;
+
+export type PayBasis = keyof typeof payBasisOptions;
 export type Result = {
     basic: number | null;
     additions: number;

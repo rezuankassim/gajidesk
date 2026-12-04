@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Payroll;
 
 use App\Actions\Payroll\ManagePayroll;
 use App\Actions\Payroll\PayrollCalculator;
+use App\Enums\PayBasis;
 use App\Http\Controllers\Controller;
 use App\Models\PayrollEmployee;
 use App\Models\PayrollEmployer;
@@ -25,6 +26,7 @@ class DirectoryController extends Controller
             'jurisdictions' => PayrollEmployer::JURISDICTIONS,
             'employees' => $employer?->employees()->orderBy('code')->get()->map(fn (PayrollEmployee $employee): array => [
                 ...$employee->only(['id', 'code', 'name', 'starts_on', 'ends_on', 'salary_sen', 'recurring']),
+                'pay_basis' => $employee->pay_basis->value,
                 'bank' => $employee->beneficiary['bank'] ?? null,
                 'account' => self::maskAccount($employee->beneficiary['account'] ?? null),
             ]) ?? [],
@@ -96,6 +98,7 @@ class DirectoryController extends Controller
             'starts_on' => ['required', 'date_format:Y-m-d'],
             'ends_on' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:starts_on'],
             'salary' => ['required', 'string', PayrollCalculator::MONEY],
+            'pay_basis' => ['sometimes', 'required', Rule::enum(PayBasis::class)],
             'recurring' => ['present', 'array', 'list', 'max:30'],
             'recurring.*' => ['array:type,label,amount'],
             'recurring.*.type' => ['required', Rule::in(['addition', 'deduction'])],
@@ -110,6 +113,7 @@ class DirectoryController extends Controller
             'starts_on' => $data['starts_on'],
             'ends_on' => $data['ends_on'] ?? null,
             'salary_sen' => PayrollCalculator::sen($data['salary']),
+            'pay_basis' => $data['pay_basis'] ?? $employee->pay_basis ?? PayBasis::Monthly,
             'recurring' => array_map(fn (array $item): array => [
                 'type' => $item['type'],
                 'label' => $item['label'],

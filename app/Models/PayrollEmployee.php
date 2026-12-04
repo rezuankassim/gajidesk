@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Actions\Payroll\PayrollCalculator;
+use App\Enums\PayBasis;
 use Database\Factories\PayrollEmployeeFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Hidden;
@@ -21,10 +22,11 @@ use Illuminate\Database\Eloquent\Model;
  * @property string $starts_on
  * @property string|null $ends_on
  * @property int $salary_sen
+ * @property PayBasis $pay_basis
  * @property list<PayItem> $recurring
  * @property Beneficiary|null $beneficiary
  */
-#[Fillable(['code', 'name', 'starts_on', 'ends_on', 'salary_sen', 'recurring', 'beneficiary'])]
+#[Fillable(['code', 'name', 'starts_on', 'ends_on', 'salary_sen', 'pay_basis', 'recurring', 'beneficiary'])]
 #[Hidden(['beneficiary'])]
 class PayrollEmployee extends Model
 {
@@ -34,6 +36,6 @@ class PayrollEmployee extends Model
     /** @return array<string, string> */
     protected function casts(): array
     {
-        return ['salary_sen' => 'integer', 'recurring' => 'array', 'beneficiary' => 'encrypted:array'];
+        return ['salary_sen' => 'integer', 'pay_basis' => PayBasis::class, 'recurring' => 'array', 'beneficiary' => 'encrypted:array'];
     }
 }

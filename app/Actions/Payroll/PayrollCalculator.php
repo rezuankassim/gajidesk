@@ -2,11 +2,13 @@
 
 namespace App\Actions\Payroll;
 
+use App\Enums\PayBasis;
+
 /**
  * @phpstan-type PayItem array{type: string, label: string, sen: int, reason?: string|null}
- * @phpstan-type StatutoryReview array{basis: 'verified'|'not_applicable', sen: int, reason: string|null, actor_id: int, reviewed_at: string, stale?: bool}
- * @phpstan-type PayInputs array{code: string, name: string, salary_sen: int, starts_on: string, ends_on: string|null, recurring: list<PayItem>, partial_month: bool, proration: array{sen: int, reason: string}|null, adjustments: list<PayItem>, statutory: array<string, StatutoryReview>}
- * @phpstan-type PayLine array{key: string, label: string, bucket: 'earnings'|'reimbursements'|'deductions'|'contributions', sen: int, reason: string|null}
+ * @phpstan-type StatutoryReview array{basis: 'verified'|'not_applicable', sen: int, reason: string|null, actor_id: int, reviewed_at: string, stale?: bool, carried_from?: array{run_id: int, month: string}}
+ * @phpstan-type PayInputs array{code: string, name: string, salary_sen: int, pay_basis?: 'monthly'|'daily'|'hourly', work_units?: int|null, starts_on: string, ends_on: string|null, recurring: list<PayItem>, partial_month: bool, proration: array{sen: int, reason: string}|null, adjustments: list<PayItem>, statutory: array<string, StatutoryReview>}
+ * @phpstan-type PayLine array{key: string, label: string, bucket: 'earnings'|'reimbursements'|'deductions'|'contributions', sen: int, reason: string|null, detail?: string}
  * @phpstan-type PayResult array{earnings: int, reimbursements: int, deductions: int, contributions: int, basic: int|null, additions: int, net: int|null, estimated: bool, items: list<PayLine>, issues: list<string>, method: string}
  */
 class PayrollCalculator
@@ -50,6 +52,18 @@ class PayrollCalculator
         return ($sen < 0 ? '-' : '').intdiv(abs($sen), 100).'.'.str_pad((string) (abs($sen) % 100), 2, '0', STR_PAD_LEFT);
     }
 
+    /** @param PayInputs $inputs */
+    public static function payBasis(array $inputs): PayBasis
+    {
+        return PayBasis::from($inputs['pay_basis'] ?? 'monthly');
+    }
+
+    /** @param PayInputs $inputs */
+    public static function needsWorkTotals(array $inputs): bool
+    {
+        return self::payBasis($inputs) !== PayBasis::Monthly && ($inputs['work_units'] ?? null) === null;
+    }
+
     /**
      * @param  PayInputs  $inputs
      * @return PayResult
@@ -58,9 +72,13 @@ class PayrollCalculator
     {
         $issues = [];
         $items = [];
-        $basic = $inputs['salary_sen'];
+        $payBasis = self::payBasis($inputs);
+        $workUnits = $inputs['work_units'] ?? null;
+        $rate = $inputs['salary_sen'];
+        $basic = $rate;
+        $prorated = $payBasis === PayBasis::Monthly && $inputs['partial_month'];
 
-        if ($inputs['partial_month']) {
+        if ($prorated) {
             $basic = $inputs['proration']['sen'] ?? null;
 
             if ($basic === null) {
@@ -68,8 +86,25 @@ class PayrollCalculator
             }
         }
 
+        if ($payBasis !== PayBasis::Monthly) {
+            $unitsPerRate = $payBasis === PayBasis::Daily ? 100 : 60;
+            $basic = $workUnits === null ? null : intdiv($rate * $workUnits + intdiv($unitsPerRate, 2), $unitsPerRate);
+
+            if ($workUnits === null) {
+                $issues[] = $payBasis === PayBasis::Daily ? 'Enter days worked' : 'Enter hours worked';
+            }
+        }
+
         if ($basic !== null) {
-            $items[] = $this->item('basic', $inputs['partial_month'] ? 'Prorated basic pay' : 'Basic pay', 'earnings', $basic, $inputs['proration']['reason'] ?? null);
+            $line = $this->item('basic', $prorated ? 'Prorated basic pay' : 'Basic pay', 'earnings', $basic, $prorated ? $inputs['proration']['reason'] ?? null : null);
+
+            if ($payBasis !== PayBasis::Monthly && $workUnits !== null) {
+                $line['detail'] = $payBasis === PayBasis::Daily
+                    ? rtrim(rtrim(self::decimal($workUnits), '0'), '.').' days × RM'.self::decimal($rate).'/day'
+                    : sprintf('%dh %02dm × RM%s/hour', intdiv($workUnits, 60), $workUnits % 60, self::decimal($rate));
+            }
+
+            $items[] = $line;
         }
 
         foreach (['recurring', 'adjustments'] as $source) {
@@ -104,12 +139,16 @@ class PayrollCalculator
                 $staleStatutory[] = $label;
             }
 
-            $basis = $review['basis'] === 'not_applicable' ? 'Not applicable' : 'Manually verified';
+            $basis = match (true) {
+                $review['basis'] === 'not_applicable' => 'Not applicable',
+                isset($review['carried_from']) => 'Carried forward',
+                default => 'Manually verified',
+            };
             $reason = filled($review['reason']) ? $basis.' · '.$review['reason'] : $basis;
             $items[] = $this->item($key, $label, str_ends_with($key, '_employer') ? 'contributions' : 'deductions', $review['sen'], $reason);
         }
 
-        if ($missingStatutory !== []) {
+        if ($missingStatutory !== [] && ($payBasis === PayBasis::Monthly || $workUnits !== null)) {
             $issues[] = 'Verify '.implode(', ', $missingStatutory);
         }
 
@@ -137,7 +176,7 @@ class PayrollCalculator
             'estimated' => $net !== null && $staleStatutory !== [],
             'items' => $items,
             'issues' => $issues,
-            'method' => self::VERSION,
+            'method' => $payBasis === PayBasis::Monthly ? self::VERSION : 'MYR-sen-v2',
         ];
     }
 

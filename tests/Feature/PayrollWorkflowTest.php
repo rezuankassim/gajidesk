@@ -70,12 +70,15 @@ it('opens the worksheet for the verified payroll administrator and protects ever
     $row = $prior->rows()->firstOrFail();
 
     $this->get(route('payroll.index', ['payroll_team' => $team]))->assertRedirect(route('login'));
+    $fillEndpoint = route('payroll.carry-forward', [$team->id, $prior]);
+    $this->post($fillEndpoint)->assertRedirect(route('login'));
     $teamAdmin = User::factory()->create();
     $team->members()->attach($teamAdmin, ['role' => TeamRole::Admin]);
     $this->actingAs($teamAdmin);
     $this->get(route('payroll.directory', ['payroll_team' => $team]))->assertForbidden();
     $this->get(route('payroll.payslip', [$team->id, $prior, $row]))->assertForbidden();
     $this->post(route('payroll.download', [$team->id, $prior]))->assertForbidden();
+    $this->post($fillEndpoint)->assertForbidden();
 
     auth()->guard('web')->logout();
     $this->post(route('login.store'), ['email' => $admin->email, 'password' => PayrollDemoSeeder::PASSWORD])
@@ -152,8 +155,8 @@ it('requires proration and distinguishes a missing statutory amount from verifie
     expect($row->result['estimated'])->toBeFalse();
 });
 
-it('creates a month once using current recurring settings and empty one-off and statutory inputs', function () {
-    [$admin] = seedPayroll();
+it('creates a month once with recurring pay and statutory amounts from the latest earlier finalised payroll', function () {
+    [$admin, $prior] = seedPayroll();
     $team = $admin->currentTeam;
     $this->actingAs($admin);
 
@@ -167,8 +170,141 @@ it('creates a month once using current recurring settings and empty one-off and 
     expect($rows[0]->inputs['recurring'][0]['label'])->toBe('Transport allowance');
     foreach ($rows as $row) {
         expect($row->inputs['adjustments'])->toBe([]);
-        expect($row->inputs['statutory'])->toBe([]);
     }
+    expect($rows[0]->inputs['statutory']['epf_employee'])->toMatchArray([
+        'sen' => 35_000,
+        'stale' => false,
+        'carried_from' => ['run_id' => $prior->id, 'month' => '2026-10'],
+    ]);
+    expect($rows[3]->inputs['statutory'])->toBe([]);
+
+    $this->post(route('payroll.store', ['payroll_team' => $team]), ['month' => '2026-09'])->assertSessionHasNoErrors();
+    $this->get(route('payroll.index', ['payroll_team' => $team, 'month' => '2026-09']))->assertInertia(fn ($page) => $page
+        ->where('previous', null)->where('canFillMissingStatutory', false)->where('rows.0.inputs.statutory', []));
+});
+
+it('finalises unchanged carried amounts and uses a saved override in the following payroll', function () {
+    $admin = User::factory()->create(['is_payroll_admin' => true]);
+    $team = $admin->currentTeam;
+    $employer = PayrollEmployer::factory()->for($team)->create();
+    PayrollEmployee::factory()->recycle($employer)->create();
+    $this->actingAs($admin);
+
+    $this->post(route('payroll.store', ['payroll_team' => $team]), ['month' => '2026-10'])->assertSessionHasNoErrors();
+    $october = $employer->runs()->where('period', '2026-10-01')->sole();
+    $octoberRow = $october->rows()->sole();
+    $this->patch(route('payroll.statutory', [$team->id, $october, $octoberRow]), [
+        'revision' => $october->revision,
+        'statutory' => [
+            ...statutoryInput(),
+            'eis_employer' => ['basis' => 'not_applicable'],
+            'skbbk_employee' => ['basis' => 'verified', 'amount' => '25.00', 'reason' => 'Checked amount.'],
+        ],
+    ])->assertSessionHasNoErrors();
+    $this->post(route('payroll.finalise', [$team->id, $october]), ['revision' => $october->refresh()->revision])->assertSessionHasNoErrors();
+
+    $this->post(route('payroll.store', ['payroll_team' => $team]), ['month' => '2026-11'])->assertSessionHasNoErrors();
+    $november = $employer->runs()->where('period', '2026-11-01')->sole();
+    $this->get(route('payroll.index', ['payroll_team' => $team, 'month' => '2026-11']))->assertInertia(fn ($page) => $page
+        ->where('rows.0.inputs.statutory.pcb_employee.sen', 0)
+        ->where('rows.0.inputs.statutory.eis_employer.basis', 'not_applicable')
+        ->where('rows.0.inputs.statutory.skbbk_employee.sen', 2_500)
+        ->where('totals.issues', 0)->where('canFillMissingStatutory', false));
+    $this->post(route('payroll.finalise', [$team->id, $november]), ['revision' => $november->revision, 'comparison_id' => $october->id])
+        ->assertSessionHasNoErrors();
+    expect($november->refresh()->finalised_by)->toBe($admin->id);
+    expect($november->rows()->sole()->result['net'])->toBe(280_295);
+
+    $this->post(route('payroll.store', ['payroll_team' => $team]), ['month' => '2026-12'])->assertSessionHasNoErrors();
+    $december = $employer->runs()->where('period', '2026-12-01')->sole();
+    $decemberRow = $december->rows()->sole();
+    $this->patch(route('payroll.statutory', [$team->id, $december, $decemberRow]), [
+        'revision' => $december->revision,
+        'statutory' => ['epf_employee' => ['basis' => 'verified', 'amount' => '360.00', 'reason' => 'Checked revised amount.']],
+    ])->assertSessionHasNoErrors();
+    expect($decemberRow->refresh()->inputs['statutory']['epf_employee'])->not->toHaveKey('carried_from');
+    $this->post(route('payroll.finalise', [$team->id, $december]), ['revision' => $december->refresh()->revision, 'comparison_id' => $november->id])
+        ->assertSessionHasNoErrors();
+
+    $this->post(route('payroll.store', ['payroll_team' => $team]), ['month' => '2027-01'])->assertSessionHasNoErrors();
+    $this->get(route('payroll.index', ['payroll_team' => $team, 'month' => '2027-01']))->assertInertia(fn ($page) => $page
+        ->where('rows.0.inputs.statutory.epf_employee.sen', 36_000)
+        ->where('rows.0.inputs.statutory.epf_employee.carried_from.run_id', $december->id));
+});
+
+it('requires review when current pay changes or earlier payroll included a bonus or proration', function () {
+    [$admin, $prior, $draft] = seedPayroll();
+    $team = $admin->currentTeam;
+    $this->actingAs($admin);
+    resolvePayrollJoiner($team, $draft);
+    $this->post(route('payroll.finalise', [$team->id, $draft]), ['revision' => $draft->refresh()->revision, 'comparison_id' => $prior->id])
+        ->assertSessionHasNoErrors();
+
+    $employees = $team->payrollEmployer->employees()->orderBy('id')->get();
+    $employees[0]->update(['salary_sen' => 400_000]);
+    $employees[2]->update(['ends_on' => '2026-12-15']);
+    $this->post(route('payroll.store', ['payroll_team' => $team]), ['month' => '2026-12'])->assertSessionHasNoErrors();
+    $december = $team->payrollEmployer->runs()->where('period', '2026-12-01')->sole();
+
+    $this->get(route('payroll.index', ['payroll_team' => $team, 'month' => '2026-12']))->assertInertia(fn ($page) => $page
+        ->where('totals.issues', 4)
+        ->where('rows.0.inputs.statutory.epf_employee.stale', true)
+        ->where('rows.1.inputs.statutory.epf_employee.stale', true)
+        ->where('rows.2.inputs.statutory.epf_employee.stale', true)
+        ->where('rows.2.inputs.partial_month', true)
+        ->where('rows.3.inputs.statutory.epf_employee.stale', true)
+        ->where('rows.3.inputs.partial_month', false));
+    $this->post(route('payroll.finalise', [$team->id, $december]), ['revision' => $december->revision, 'comparison_id' => $draft->id])
+        ->assertSessionHasErrors('run');
+    expect($december->refresh()->finalised_at)->toBeNull();
+});
+
+it('fills only missing statutory amounts in an open draft and guards against stale requests', function () {
+    [$admin, $prior, $draft] = seedPayroll();
+    $team = $admin->currentTeam;
+    $row = $draft->rows()->get()[1];
+    $row->update(['inputs' => [...$row->inputs, 'statutory' => []]]);
+    $this->actingAs($admin);
+    $this->patch(route('payroll.statutory', [$team->id, $draft, $row]), [
+        'revision' => $draft->revision,
+        'statutory' => [
+            'epf_employee' => ['basis' => 'verified', 'amount' => '0.00', 'reason' => 'Checked zero amount.'],
+            'pcb_employee' => ['basis' => 'not_applicable'],
+        ],
+    ])->assertSessionHasNoErrors();
+    $saved = $row->refresh()->inputs['statutory'];
+    $revision = $draft->refresh()->revision;
+    $endpoint = route('payroll.carry-forward', [$team->id, $draft]);
+    $request = ['revision' => $revision, 'source_id' => $prior->id];
+    $worksheet = route('payroll.index', ['payroll_team' => $team, 'month' => '2026-11']);
+
+    $this->get($worksheet)->assertInertia(fn ($page) => $page->where('canFillMissingStatutory', true));
+    $this->from($worksheet)->post($endpoint, [])->assertSessionHasErrors(['revision', 'source_id']);
+    $this->from($worksheet)->post($endpoint, [...$request, 'source_id' => $draft->id])->assertSessionHasErrors('run');
+    $this->post(route('payroll.carry-forward', [$team->id, $prior]), $request)->assertSessionHasErrors('run');
+    expect($row->refresh()->inputs['statutory'])->toBe($saved);
+    expect($draft->refresh()->revision)->toBe($revision);
+
+    $this->from($worksheet)->post($endpoint, $request)->assertRedirect($worksheet)->assertSessionHasNoErrors();
+    expect($draft->refresh()->revision)->toBe($revision + 1);
+    $filled = $row->refresh()->inputs['statutory'];
+    expect($filled)->toMatchArray($saved);
+    expect($filled['epf_employer'])->toMatchArray([
+        'sen' => 41_000,
+        'stale' => true,
+        'carried_from' => ['run_id' => $prior->id, 'month' => '2026-10'],
+    ]);
+    $this->get($worksheet)->assertInertia(fn ($page) => $page->where('canFillMissingStatutory', false));
+    $this->post($endpoint, $request)->assertSessionHasErrors('run');
+    $this->from($worksheet)->post($endpoint, [...$request, 'revision' => $revision + 1])->assertSessionHasNoErrors();
+    expect($draft->refresh()->revision)->toBe($revision + 1);
+
+    $this->delete(route('payroll.destroy', [$team->id, $prior]), [
+        'revision' => $prior->revision, 'finalised' => true,
+    ])->assertSessionHasNoErrors();
+    $this->from($worksheet)->post($endpoint, [...$request, 'revision' => $revision + 1])
+        ->assertSessionHasErrors(['run' => 'The source payroll changed. Review the latest worksheet before filling amounts.']);
+    expect($row->refresh()->inputs['statutory'])->toBe($filled);
 });
 
 it('accepts inapplicable entries without reasons and verifies optional employee deductions', function () {
@@ -572,6 +708,7 @@ it('returns 404 for another teams payroll records even when the administrator be
         'statutory' => statutoryInput(),
     ])->assertNotFound();
     $this->post(route('payroll.finalise', [$team->id, $draft]), ['revision' => $draft->revision])->assertNotFound();
+    $this->post(route('payroll.carry-forward', [$team->id, $draft]), ['revision' => $draft->revision, 'source_id' => $finalised->id])->assertNotFound();
     $this->delete(route('payroll.destroy', [$team->id, $draft]), [
         'revision' => $draft->revision,
         'finalised' => false,

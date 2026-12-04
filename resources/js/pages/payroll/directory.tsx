@@ -11,11 +11,12 @@ import {
     Field,
     money,
     Panel,
+    payBasisOptions,
     selectClass,
     usePayrollTeam,
     Workspace,
 } from '@/components/payroll/workspace';
-import type { Employer } from '@/components/payroll/workspace';
+import type { Employer, PayBasis } from '@/components/payroll/workspace';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -27,6 +28,7 @@ import {
     SheetDescription,
     SheetTitle,
 } from '@/components/ui/sheet';
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { employer as saveEmployer } from '@/routes/payroll';
 import { store, update } from '@/routes/payroll/employees';
 
@@ -37,6 +39,7 @@ type Employee = {
     starts_on: string;
     ends_on: string | null;
     salary_sen: number;
+    pay_basis: PayBasis;
     recurring: { type: string; label: string; sen: number }[];
     account: string | null;
     bank: string | null;
@@ -66,7 +69,7 @@ export default function Directory({
                         Employees
                     </h1>
                     <p className="mt-1 text-sm text-muted-foreground">
-                        Maintain salary settings and beneficiary details for new
+                        Maintain pay rates and beneficiary details for new
                         worksheets.
                     </p>
                 </div>
@@ -83,7 +86,7 @@ export default function Directory({
                                     <tr>
                                         {[
                                             'Employee',
-                                            'Monthly basic',
+                                            'Pay rate',
                                             'Employment',
                                             'Beneficiary',
                                         ].map((label) => (
@@ -114,7 +117,12 @@ export default function Directory({
                                                 </div>
                                             </td>
                                             <td className="px-4 py-3 tabular-nums">
-                                                {money(employee.salary_sen)}
+                                                {money(employee.salary_sen)}/
+                                                {
+                                                    payBasisOptions[
+                                                        employee.pay_basis
+                                                    ].unit
+                                                }
                                             </td>
                                             <td className="px-4 py-3 text-muted-foreground">
                                                 {employee.starts_on}
@@ -144,7 +152,7 @@ export default function Directory({
                     ) : (
                         <p className="p-5 text-sm text-muted-foreground">
                             {employer
-                                ? 'Add your first monthly salaried employee.'
+                                ? 'Add your first employee.'
                                 : 'Save the employer profile before adding employees.'}
                         </p>
                     )}
@@ -267,6 +275,7 @@ function EmployeeForm({
         starts_on: employee?.starts_on ?? '',
         ends_on: employee?.ends_on ?? '',
         salary: employee ? decimal(employee.salary_sen) : '',
+        pay_basis: employee?.pay_basis ?? 'monthly',
         recurring:
             employee?.recurring.map((entry) => ({
                 type: entry.type,
@@ -330,10 +339,72 @@ function EmployeeForm({
                         }
                     />
                 </Field>
-                <Field label="Monthly basic (RM)" requirement="required">
+                <div
+                    className="grid gap-1.5"
+                    data-invalid={Boolean(form.errors.pay_basis) || undefined}
+                >
+                    <Label id="employee-pay-basis-label">Pay basis</Label>
+                    <ToggleGroup
+                        type="single"
+                        variant="outline"
+                        value={form.data.pay_basis}
+                        aria-labelledby="employee-pay-basis-label"
+                        aria-invalid={
+                            Boolean(form.errors.pay_basis) || undefined
+                        }
+                        aria-describedby={
+                            form.errors.pay_basis
+                                ? 'employee-pay-basis-error'
+                                : undefined
+                        }
+                        onValueChange={(basis) => {
+                            if (basis && basis !== form.data.pay_basis) {
+                                form.setData((data) => ({
+                                    ...data,
+                                    pay_basis: basis as PayBasis,
+                                    salary: '',
+                                }));
+                                form.clearErrors('pay_basis', 'salary');
+                            }
+                        }}
+                    >
+                        {Object.entries(payBasisOptions).map(
+                            ([basis, option]) => (
+                                <ToggleGroupItem
+                                    key={basis}
+                                    value={basis}
+                                    className="min-h-11 flex-1 px-2"
+                                >
+                                    {option.label}
+                                </ToggleGroupItem>
+                            ),
+                        )}
+                    </ToggleGroup>
+                    {form.errors.pay_basis && (
+                        <p
+                            id="employee-pay-basis-error"
+                            className="text-sm text-destructive"
+                        >
+                            {form.errors.pay_basis}
+                        </p>
+                    )}
+                </div>
+                <Field
+                    id="employee-pay-rate"
+                    label={`Pay rate (RM/${payBasisOptions[form.data.pay_basis].unit})`}
+                    requirement="required"
+                    error={form.errors.salary}
+                >
                     <Input
+                        id="employee-pay-rate"
                         required
                         inputMode="decimal"
+                        aria-invalid={Boolean(form.errors.salary) || undefined}
+                        aria-describedby={
+                            form.errors.salary
+                                ? 'employee-pay-rate-error'
+                                : undefined
+                        }
                         value={form.data.salary}
                         onChange={(event) =>
                             form.setData('salary', event.target.value)
@@ -469,7 +540,10 @@ function EmployeeForm({
             <Errors
                 errors={Object.fromEntries(
                     Object.entries(form.errors).filter(
-                        ([field]) => !field.startsWith('beneficiary.'),
+                        ([field]) =>
+                            !field.startsWith('beneficiary.') &&
+                            field !== 'pay_basis' &&
+                            field !== 'salary',
                     ),
                 )}
             />

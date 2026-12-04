@@ -2,7 +2,9 @@
 
 namespace App\Actions\Payroll;
 
+use App\Enums\PayBasis;
 use App\Models\PayrollEmployer;
+use App\Models\PayrollRow;
 use App\Models\PayrollRun;
 use App\Models\Team;
 use Closure;
@@ -12,7 +14,10 @@ use Illuminate\Validation\ValidationException;
 
 /**
  * @phpstan-import-type PayInputs from PayrollCalculator
+ * @phpstan-import-type StatutoryReview from PayrollCalculator
  * @phpstan-import-type PayrollComparison from PayrollRun
+ *
+ * @phpstan-type WorkTotal array{row_id: int|numeric-string, days?: string|null, hours?: int|numeric-string|null, minutes?: int|numeric-string|null}
  */
 class ManagePayroll
 {
@@ -51,21 +56,118 @@ class ManagePayroll
                 throw ValidationException::withMessages(['month' => 'No employees were active in this month. Check the employment dates in the directory.']);
             }
 
+            $prior = $this->previousFinalisedRun($run);
+            $priorRows = $prior?->rows->keyBy('payroll_employee_id');
+
             foreach ($employees as $employee) {
+                $inputs = [
+                    ...$employee->only(['code', 'name', 'salary_sen', 'starts_on', 'ends_on', 'recurring']),
+                    'pay_basis' => $employee->pay_basis->value,
+                    'work_units' => null,
+                    'partial_month' => $employee->starts_on > $period || ($employee->ends_on !== null && $employee->ends_on < $end),
+                    'proration' => null,
+                    'adjustments' => [],
+                    'statutory' => [],
+                ];
+
+                if ($prior !== null && ($sourceRow = $priorRows?->get($employee->id)) !== null) {
+                    $inputs['statutory'] = $this->carriedStatutory($inputs, $sourceRow->inputs, $prior);
+                }
+
                 $run->rows()->create([
                     'payroll_employee_id' => $employee->id,
                     'beneficiary' => $employee->beneficiary,
-                    'inputs' => [
-                        ...$employee->only(['code', 'name', 'salary_sen', 'starts_on', 'ends_on', 'recurring']),
-                        'partial_month' => $employee->starts_on > $period || ($employee->ends_on !== null && $employee->ends_on < $end),
-                        'proration' => null,
-                        'adjustments' => [],
-                        'statutory' => [],
-                    ],
+                    'inputs' => $inputs,
                 ]);
             }
 
             return $run;
+        });
+    }
+
+    /** @param list<WorkTotal> $totals */
+    public function saveWorkTotals(Team $team, int $runId, int $revision, array $totals): void
+    {
+        $this->locked($team, function (PayrollEmployer $employer) use ($runId, $revision, $totals): void {
+            $run = $employer->runs()->with('rows')->findOrFail($runId);
+            $this->checkRevision($run, $revision);
+            $rows = $run->rows->keyBy('id');
+            $prior = $this->previousFinalisedRun($run);
+            $priorRows = $prior?->rows->keyBy('payroll_employee_id');
+            $periodEnd = Carbon::parse($run->period)->endOfMonth()->toDateString();
+            $changed = false;
+
+            foreach ($totals as $index => $total) {
+                $row = $rows->get((int) $total['row_id']);
+                abort_if($row === null, 404);
+
+                $inputs = $row->inputs;
+                $previousUnits = $inputs['work_units'] ?? null;
+                $workUnits = $this->workUnits($inputs, $total, $index, $run->period, $periodEnd);
+                if ($workUnits === $previousUnits) {
+                    continue;
+                }
+
+                $inputs['work_units'] = $workUnits;
+                $inputs['statutory'] = array_map(fn (array $review): array => [...$review, 'stale' => true], $inputs['statutory']);
+                if ($previousUnits === null && $workUnits !== null && $prior !== null && ($source = $priorRows?->get($row->payroll_employee_id)) !== null) {
+                    $inputs['statutory'] += $this->carriedStatutory($inputs, $source->inputs, $prior);
+                }
+
+                $row->update(['inputs' => $inputs]);
+                $changed = true;
+            }
+
+            if ($changed) {
+                $run->increment('revision');
+            }
+        });
+    }
+
+    public function fillMissingStatutory(Team $team, int $runId, int $revision, int $sourceId): int
+    {
+        return $this->locked($team, function (PayrollEmployer $employer) use ($runId, $revision, $sourceId): int {
+            $run = $employer->runs()->with('rows')->findOrFail($runId);
+            $this->checkRevision($run, $revision);
+            $prior = $this->previousFinalisedRun($run);
+
+            if ($prior === null || $prior->id !== $sourceId) {
+                throw ValidationException::withMessages(['run' => 'The source payroll changed. Review the latest worksheet before filling amounts.']);
+            }
+
+            $priorRows = $prior->rows->keyBy('payroll_employee_id');
+            $updated = 0;
+
+            foreach ($run->rows as $row) {
+                $sourceRow = $priorRows->get($row->payroll_employee_id);
+                if ($sourceRow === null) {
+                    continue;
+                }
+
+                $inputs = $row->inputs;
+                $carried = $this->carriedStatutory($inputs, $sourceRow->inputs, $prior);
+                if ($carried !== []) {
+                    $row->update(['inputs' => [...$inputs, 'statutory' => $inputs['statutory'] + $carried]]);
+                    $updated++;
+                }
+            }
+
+            if ($updated > 0) {
+                $run->increment('revision');
+            }
+
+            return $updated;
+        });
+    }
+
+    public function canFillMissingStatutory(PayrollRun $run, PayrollRun $prior): bool
+    {
+        $priorRows = $prior->rows->keyBy('payroll_employee_id');
+
+        return $run->rows->contains(function (PayrollRow $row) use ($priorRows): bool {
+            $sourceRow = $priorRows->get($row->payroll_employee_id);
+
+            return $sourceRow !== null && $this->missingStatutory($row->inputs, $sourceRow->inputs) !== [];
         });
     }
 
@@ -95,7 +197,7 @@ class ManagePayroll
             }
 
             $this->checkRevision($run, $revision);
-            $comparison = $this->comparison($run);
+            $comparison = $this->comparison($run, $this->previousFinalisedRun($run));
 
             if (($comparison['id'] ?? null) !== $comparisonId) {
                 throw ValidationException::withMessages(['run' => 'The comparison month changed. Review the updated worksheet before finalising.']);
@@ -141,16 +243,19 @@ class ManagePayroll
         });
     }
 
+    public function previousFinalisedRun(PayrollRun $run): ?PayrollRun
+    {
+        return PayrollRun::query()->where('payroll_employer_id', $run->payroll_employer_id)
+            ->where('period', '<', $run->period)->whereNotNull('finalised_at')
+            ->latest('period')->with('rows')->first();
+    }
+
     /** @return PayrollComparison|null */
-    public function comparison(PayrollRun $run): ?array
+    public function comparison(PayrollRun $run, ?PayrollRun $prior): ?array
     {
         if ($run->finalised_at !== null) {
             return $run->comparison_snapshot;
         }
-
-        $prior = PayrollRun::query()->where('payroll_employer_id', $run->payroll_employer_id)
-            ->where('period', '<', $run->period)->whereNotNull('finalised_at')
-            ->latest('period')->with('rows')->first();
 
         if ($prior === null) {
             return null;
@@ -163,6 +268,85 @@ class ManagePayroll
         }
 
         return ['id' => $prior->id, 'period' => $prior->period, 'rows' => $rows];
+    }
+
+    /**
+     * @param  PayInputs  $inputs
+     * @param  PayInputs  $source
+     * @return array<string, StatutoryReview>
+     */
+    private function missingStatutory(array $inputs, array $source): array
+    {
+        if (PayrollCalculator::needsWorkTotals($inputs)) {
+            return [];
+        }
+
+        return array_diff_key(
+            array_intersect_key($source['statutory'], PayrollCalculator::STATUTORY + PayrollCalculator::OPTIONAL_STATUTORY),
+            $inputs['statutory'],
+        );
+    }
+
+    /**
+     * @param  PayInputs  $inputs
+     * @param  PayInputs  $source
+     * @return array<string, StatutoryReview>
+     */
+    private function carriedStatutory(array $inputs, array $source, PayrollRun $prior): array
+    {
+        $payBasis = PayrollCalculator::payBasis($inputs);
+        $needsReview = $payBasis !== PayrollCalculator::payBasis($source)
+            || $inputs['salary_sen'] !== $source['salary_sen']
+            || $inputs['recurring'] !== $source['recurring']
+            || ($inputs['work_units'] ?? null) !== ($source['work_units'] ?? null)
+            || ($payBasis === PayBasis::Monthly && ($inputs['partial_month'] || $source['partial_month']))
+            || $inputs['adjustments'] !== [] || $source['adjustments'] !== [];
+
+        return array_map(fn (array $review): array => [
+            ...$review,
+            'stale' => $needsReview,
+            'carried_from' => ['run_id' => $prior->id, 'month' => substr($prior->period, 0, 7)],
+        ], $this->missingStatutory($inputs, $source));
+    }
+
+    /**
+     * @param  PayInputs  $inputs
+     * @param  WorkTotal  $total
+     */
+    private function workUnits(array $inputs, array $total, int $index, string $period, string $periodEnd): ?int
+    {
+        $basis = PayrollCalculator::payBasis($inputs);
+        $days = $total['days'] ?? null;
+        $hours = $total['hours'] ?? null;
+        $minutes = $total['minutes'] ?? null;
+
+        if ($basis === PayBasis::Monthly) {
+            throw ValidationException::withMessages(["rows.$index.row_id" => 'Work totals are only available for daily and hourly employees.']);
+        }
+
+        if (($basis === PayBasis::Daily && ($hours !== null || $minutes !== null)) || ($basis === PayBasis::Hourly && $days !== null)) {
+            throw ValidationException::withMessages(["rows.$index.row_id" => 'Enter a total that matches the employee’s pay basis.']);
+        }
+
+        $start = Carbon::parse(max($period, $inputs['starts_on']), 'UTC');
+        $end = Carbon::parse(min($periodEnd, $inputs['ends_on'] ?? $periodEnd), 'UTC');
+        $activeDays = (int) $start->diffInDays($end) + 1;
+
+        if ($basis === PayBasis::Daily) {
+            $units = $days === null ? null : PayrollCalculator::sen($days);
+            if ($units > $activeDays * 100) {
+                throw ValidationException::withMessages(["rows.$index.days" => 'Days worked cannot exceed the employee’s active days this month.']);
+            }
+
+            return $units;
+        }
+
+        $units = $hours === null && $minutes === null ? null : (int) $hours * 60 + (int) $minutes;
+        if ($units > $activeDays * 24 * 60) {
+            throw ValidationException::withMessages(["rows.$index.hours" => 'Hours worked cannot exceed the employee’s active time this month.']);
+        }
+
+        return $units;
     }
 
     private function checkRevision(PayrollRun $run, int $revision): void

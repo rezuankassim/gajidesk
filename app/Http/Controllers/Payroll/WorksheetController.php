@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Payroll;
 
 use App\Actions\Payroll\ManagePayroll;
 use App\Actions\Payroll\PayrollCalculator;
+use App\Enums\PayBasis;
 use App\Http\Controllers\Controller;
 use App\Models\PayrollRow;
 use App\Models\Team;
@@ -11,6 +12,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Date;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
@@ -24,7 +26,8 @@ class WorksheetController extends Controller
         $month = $request->query('month', Date::now('Asia/Kuching')->format('Y-m'));
         $employer = $payrollTeam->payrollEmployer()->first();
         $run = $employer?->runs()->where('period', $month.'-01')->with('rows')->first();
-        $comparison = $run ? $payroll->comparison($run) : null;
+        $prior = $run && $run->finalised_at === null ? $payroll->previousFinalisedRun($run) : null;
+        $comparison = $run ? $payroll->comparison($run, $prior) : null;
         $previousRows = $comparison['rows'] ?? [];
         $rows = $run?->rows->map(function (PayrollRow $row) use ($calculator, $previousRows, $comparison): array {
             $result = $row->result ?? $calculator->calculate($row->inputs);
@@ -53,6 +56,7 @@ class WorksheetController extends Controller
             'run' => $run?->only(['id', 'revision', 'finalised_at']),
             'rows' => $rows,
             'previous' => $comparison === null ? null : ['id' => $comparison['id'], 'month' => substr($comparison['period'], 0, 7)],
+            'canFillMissingStatutory' => $run !== null && $prior !== null && $payroll->canFillMissingStatutory($run, $prior),
             'departures' => array_column($departures, 'name'),
             'totals' => [
                 'headcount' => $rows->count(),
@@ -77,6 +81,44 @@ class WorksheetController extends Controller
         $run = $payroll->create($payrollTeam, $validated['month'].'-01');
 
         return $this->worksheet($payrollTeam, $run->period);
+    }
+
+    public function carryForward(Request $request, Team $payrollTeam, int $run, ManagePayroll $payroll): RedirectResponse
+    {
+        $validated = $request->validate([
+            'revision' => ['required', 'integer', 'min:0'],
+            'source_id' => ['required', 'integer', 'min:1'],
+        ]);
+
+        $updated = $payroll->fillMissingStatutory($payrollTeam, $run, (int) $validated['revision'], (int) $validated['source_id']);
+        $message = $updated > 0
+            ? 'Filled missing statutory amounts for '.$updated.' '.Str::plural('employee', $updated).'.'
+            : 'There are no missing statutory amounts to fill from that month.';
+        Inertia::flash('toast', ['type' => 'success', 'message' => $message]);
+
+        return back();
+    }
+
+    public function workTotals(Request $request, Team $payrollTeam, int $run, ManagePayroll $payroll): RedirectResponse
+    {
+        $validated = $request->validate([
+            'revision' => ['required', 'integer', 'min:0'],
+            'rows' => ['required', 'array', 'list'],
+            'rows.*' => ['required', 'array:row_id,days,hours,minutes'],
+            'rows.*.row_id' => ['required', 'integer', 'min:1', 'distinct'],
+            'rows.*.days' => ['nullable', 'string', PayrollCalculator::MONEY],
+            'rows.*.hours' => ['nullable', 'regex:/\A[0-9]{1,3}\z/'],
+            'rows.*.minutes' => ['nullable', 'regex:/\A[0-5]?[0-9]\z/'],
+        ], [
+            'rows.*.days.regex' => 'Enter days with up to two decimal places.',
+            'rows.*.hours.regex' => 'Enter a whole number of hours.',
+            'rows.*.minutes.regex' => 'Enter minutes from 0 to 59.',
+        ]);
+
+        $payroll->saveWorkTotals($payrollTeam, $run, (int) $validated['revision'], $validated['rows']);
+        Inertia::flash('toast', ['type' => 'success', 'message' => 'Days and hours saved.']);
+
+        return back();
     }
 
     public function adjustments(Request $request, Team $payrollTeam, int $run, int $row, ManagePayroll $payroll): RedirectResponse
@@ -110,7 +152,12 @@ class WorksheetController extends Controller
                 ];
             }
 
-            $proration = $inputs['partial_month'] && isset($validated['proration_amount'])
+            $monthly = PayrollCalculator::payBasis($inputs) === PayBasis::Monthly;
+            if (! $monthly && isset($validated['proration_amount'])) {
+                throw ValidationException::withMessages(['proration_amount' => 'Enter worked totals for this employee instead.']);
+            }
+
+            $proration = $monthly && $inputs['partial_month'] && isset($validated['proration_amount'])
                 ? ['sen' => PayrollCalculator::sen($validated['proration_amount']), 'reason' => $validated['proration_reason']]
                 : null;
 
@@ -142,6 +189,10 @@ class WorksheetController extends Controller
         ]);
 
         $payroll->revise($payrollTeam, $run, $row, (int) $validated['revision'], function (array $inputs) use ($request, $validated): array {
+            if (PayrollCalculator::needsWorkTotals($inputs)) {
+                throw ValidationException::withMessages(['run' => 'Save the worked total before verifying statutory amounts.']);
+            }
+
             $reviews = $inputs['statutory'];
             foreach ($validated['statutory'] as $key => $entry) {
                 $amount = Arr::get($entry, 'amount');

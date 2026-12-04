@@ -91,7 +91,14 @@ export default function Payslip({
                                                 key={i}
                                                 className="flex justify-between gap-3"
                                             >
-                                                <dt>{item.label}</dt>
+                                                <dt>
+                                                    {item.label}
+                                                    {item.detail && (
+                                                        <span className="block text-xs text-muted-foreground print:text-black">
+                                                            {item.detail}
+                                                        </span>
+                                                    )}
+                                                </dt>
                                                 <dd className="tabular-nums">
                                                     {money(item.sen)}
                                                 </dd>
