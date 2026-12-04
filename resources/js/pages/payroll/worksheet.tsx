@@ -1599,18 +1599,11 @@ function StatutoryForm({
                                     <Field
                                         id={`${id}-reason`}
                                         label="Source or reason"
-                                        requirement={
-                                            entry.basis === 'not_applicable'
-                                                ? 'optional'
-                                                : 'required'
-                                        }
+                                        requirement="optional"
                                         error={reasonError}
                                     >
                                         <Input
                                             id={`${id}-reason`}
-                                            required={
-                                                entry.basis !== 'not_applicable'
-                                            }
                                             aria-invalid={
                                                 Boolean(reasonError) ||
                                                 undefined

@@ -93,6 +93,21 @@ it('opens the worksheet for the verified payroll administrator and protects ever
             ->where('rows.3.result.net', null));
 });
 
+it('lists worksheet employees in numeric code order and preserves leading zeros', function () {
+    [$admin, , $draft] = seedPayroll();
+    $codes = ['010', '002', 'EMP-010', 'EMP-2'];
+
+    foreach ($draft->rows()->get() as $index => $row) {
+        $row->update(['inputs' => [...$row->inputs, 'code' => $codes[$index]]]);
+    }
+
+    $rows = $this->actingAs($admin)
+        ->get(route('payroll.index', ['payroll_team' => $admin->currentTeam, 'month' => '2026-11']))
+        ->assertOk()->inertiaProps('rows');
+
+    expect(array_map(fn (array $row): string => $row['inputs']['code'], $rows))->toBe(['002', '010', 'EMP-2', 'EMP-010']);
+});
+
 it('recalculates adjustments in exact sen, preserves employer contribution separation and requires re-verification', function () {
     [$admin, $prior, $draft] = seedPayroll();
     $team = $admin->currentTeam;
@@ -220,9 +235,10 @@ it('finalises unchanged carried amounts and uses a saved override in the followi
     $decemberRow = $december->rows()->sole();
     $this->patch(route('payroll.statutory', [$team->id, $december, $decemberRow]), [
         'revision' => $december->revision,
-        'statutory' => ['epf_employee' => ['basis' => 'verified', 'amount' => '360.00', 'reason' => 'Checked revised amount.']],
+        'statutory' => ['epf_employee' => ['basis' => 'verified', 'amount' => '360.00', 'reason' => '']],
     ])->assertSessionHasNoErrors();
     expect($decemberRow->refresh()->inputs['statutory']['epf_employee'])->not->toHaveKey('carried_from');
+    expect($decemberRow->inputs['statutory']['epf_employee']['reason'])->toBeNull();
     $this->post(route('payroll.finalise', [$team->id, $december]), ['revision' => $december->refresh()->revision, 'comparison_id' => $november->id])
         ->assertSessionHasNoErrors();
 
@@ -323,7 +339,6 @@ it('accepts inapplicable entries without reasons and verifies optional employee 
         'statutory' => ['skbbk_employee' => ['basis' => 'verified']],
     ])->assertSessionHasErrors([
         'statutory.skbbk_employee.amount' => 'Enter the verified amount, including 0.00 if applicable.',
-        'statutory.skbbk_employee.reason' => 'Enter a source or reason for the verified amount.',
     ]);
 
     $this->patch($endpoint, [
@@ -331,10 +346,12 @@ it('accepts inapplicable entries without reasons and verifies optional employee 
         'statutory' => [
             'epf_employee' => ['basis' => 'not_applicable'],
             'pcb_employee' => ['basis' => 'verified', 'amount' => '12.34', 'reason' => 'Verified for the month.'],
-            'skbbk_employee' => ['basis' => 'verified', 'amount' => '25.00', 'reason' => 'Verified against the PERKESO schedule.'],
+            'skbbk_employee' => ['basis' => 'verified', 'amount' => '25.00'],
         ],
     ])->assertSessionHasNoErrors();
     expect($row->refresh()->inputs['statutory']['epf_employee']['reason'])->toBeNull();
+    expect($row->inputs['statutory']['pcb_employee']['reason'])->toBe('Verified for the month.');
+    expect($row->inputs['statutory']['skbbk_employee']['reason'])->toBeNull();
     $before = $this->get(route('payroll.index', ['payroll_team' => $team, 'month' => '2026-11']))->inertiaProps('rows.0.result');
     expect($before['net'])->toBe(389_061);
 

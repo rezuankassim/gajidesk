@@ -43,7 +43,10 @@ class WorksheetController extends Controller
                 'new_employee' => $comparison !== null && $previous === null,
                 'changes' => $changes,
             ];
-        }) ?? collect();
+        })->sortBy(
+            fn (array $row) => preg_replace('/(?<![0-9])0+(?=[0-9])/', '', $row['inputs']['code']),
+            SORT_NATURAL | SORT_FLAG_CASE,
+        )->values() ?? collect();
 
         $resolved = $rows->filter(fn (array $row): bool => $row['result']['net'] !== null);
         $departures = array_diff_key($previousRows, array_fill_keys($run?->rows->pluck('payroll_employee_id')->all() ?? [], true));
@@ -180,12 +183,11 @@ class WorksheetController extends Controller
             'statutory.*' => ['array:basis,amount,reason'],
             'statutory.*.basis' => ['required', Rule::in(['verified', 'not_applicable'])],
             'statutory.*.amount' => ['required_if:statutory.*.basis,verified', 'nullable', 'string', PayrollCalculator::MONEY],
-            'statutory.*.reason' => ['required_if:statutory.*.basis,verified', 'nullable', 'string', 'max:500'],
+            'statutory.*.reason' => ['nullable', 'string', 'max:500'],
         ], [
             'statutory.*.basis.required' => 'Select a basis.',
             'statutory.*.amount.required_if' => 'Enter the verified amount, including 0.00 if applicable.',
             'statutory.*.amount.regex' => 'Enter an amount in RM with up to two decimal places.',
-            'statutory.*.reason.required_if' => 'Enter a source or reason for the verified amount.',
         ]);
 
         $payroll->revise($payrollTeam, $run, $row, (int) $validated['revision'], function (array $inputs) use ($request, $validated): array {
