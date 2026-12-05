@@ -46,13 +46,84 @@ it('saves the selected pay basis and defaults existing directory requests to mon
         ->where('employees.0.salary_sen', 12_825));
 });
 
+it('applies updated directory pay to a draft and calculates basic pay from that month’s work', function () {
+    $admin = User::factory()->create(['is_payroll_admin' => true]);
+    $employer = PayrollEmployer::factory()->for($admin->currentTeam)->create();
+    $employee = PayrollEmployee::factory()->recycle($employer)->create();
+    $this->actingAs($admin);
+    $run = createWorkWorksheet($employer, '2026-12');
+    $row = $run->rows()->sole();
+    $row->update(['inputs' => Arr::except($row->inputs, ['pay_basis', 'work_units'])]);
+    reviewWorkWorksheet($employer, $run);
+
+    $this->put(route('payroll.employees.update', [$employer->team_id, $employee]), [
+        ...$employee->only(['name', 'code', 'starts_on']),
+        'salary' => '20.00',
+        'pay_basis' => 'hourly',
+        'recurring' => [],
+    ])->assertSessionHasNoErrors();
+
+    $worksheet = route('payroll.index', ['payroll_team' => $employer->team_id, 'month' => '2026-12']);
+    $this->get($worksheet)->assertInertia(fn ($page) => $page
+        ->where('rows.0.result.basic', 320_000)
+        ->where('rows.0.directory_pay', ['pay_basis' => 'hourly', 'salary_sen' => 2_000]));
+
+    $apply = route('payroll.apply-directory-pay', [$employer->team_id, $run, $row]);
+    $hours = ['pay_basis' => 'hourly', 'salary_sen' => 2_000];
+    $revision = $run->refresh()->revision;
+    $this->patch($apply, ['revision' => $revision, ...$hours, 'salary_sen' => 1_900])->assertSessionHasErrors('run');
+    $this->patch($apply, ['revision' => $revision - 1, ...$hours])->assertSessionHasErrors('run');
+    $this->patch($apply, ['revision' => $revision, ...$hours])->assertSessionHasNoErrors();
+    expect($row->refresh()->inputs['statutory']['epf_employee']['stale'])->toBeTrue();
+    $this->get($worksheet)->assertInertia(fn ($page) => $page
+        ->where('rows.0.directory_pay', null)
+        ->where('rows.0.inputs.pay_basis', 'hourly')
+        ->where('rows.0.inputs.work_units', null)
+        ->where('rows.0.result.basic', null));
+
+    $work = route('payroll.work-totals', [$employer->team_id, $run]);
+    $this->patch($work, [
+        'revision' => $run->refresh()->revision,
+        'rows' => [['row_id' => $row->id, 'hours' => '8', 'minutes' => '30']],
+    ])->assertSessionHasNoErrors();
+    $this->get($worksheet)->assertInertia(fn ($page) => $page->where('rows.0.result.basic', 17_000));
+
+    $employee->update(['salary_sen' => 2_400]);
+    $this->patch($apply, ['revision' => $run->refresh()->revision, ...$hours, 'salary_sen' => 2_400])->assertSessionHasNoErrors();
+    $this->get($worksheet)->assertInertia(fn ($page) => $page
+        ->where('rows.0.inputs.work_units', 510)
+        ->where('rows.0.result.basic', 20_400));
+
+    $employee->update(['pay_basis' => PayBasis::Daily, 'salary_sen' => 10_000]);
+    $this->patch($apply, ['revision' => $run->refresh()->revision, 'pay_basis' => 'daily', 'salary_sen' => 10_000])
+        ->assertSessionHasNoErrors();
+    expect($row->refresh()->inputs['work_units'])->toBeNull();
+    $this->patch($work, [
+        'revision' => $run->refresh()->revision,
+        'rows' => [['row_id' => $row->id, 'days' => '2.5']],
+    ])->assertSessionHasNoErrors();
+    $this->get($worksheet)->assertInertia(fn ($page) => $page->where('rows.0.result.basic', 25_000));
+
+    reviewWorkWorksheet($employer, $run->refresh());
+    $this->post(route('payroll.finalise', [$employer->team_id, $run]), ['revision' => $run->refresh()->revision])->assertSessionHasNoErrors();
+    $employee->update(['salary_sen' => 12_000]);
+    $this->patch($apply, ['revision' => $run->refresh()->revision, 'pay_basis' => 'daily', 'salary_sen' => 12_000])
+        ->assertSessionHasErrors('run');
+    $this->get(route('payroll.payslip', [$employer->team_id, $run, $row]))->assertInertia(fn ($page) => $page
+        ->component('payroll/payslip')
+        ->where('result.items.0.label', 'Basic pay')
+        ->where('result.items.0.detail', '2.5 days × RM100.00/day')
+        ->where('result.items.0.sen', 25_000)
+        ->where('result.net', 25_000));
+});
+
 it('calculates and finalises mixed pay using the saved rate and worked units', function () {
     $admin = User::factory()->create(['is_payroll_admin' => true]);
     $employer = PayrollEmployer::factory()->for($admin->currentTeam)->create();
     $factory = PayrollEmployee::factory()->recycle($employer);
-    $factory->create();
-    $factory->create(['pay_basis' => PayBasis::Daily, 'salary_sen' => 10_101, 'starts_on' => '2026-12-30']);
-    $hourly = $factory->create(['pay_basis' => PayBasis::Hourly, 'salary_sen' => 1_001]);
+    $factory->create(['code' => 'EMP-01']);
+    $factory->create(['code' => 'EMP-02', 'pay_basis' => PayBasis::Daily, 'salary_sen' => 10_101, 'starts_on' => '2026-12-30']);
+    $hourly = $factory->create(['code' => 'EMP-03', 'pay_basis' => PayBasis::Hourly, 'salary_sen' => 1_001]);
     $this->actingAs($admin);
 
     $run = createWorkWorksheet($employer, '2026-12');
@@ -96,9 +167,9 @@ it('rolls back invalid batches and distinguishes cleared and zero worked totals'
     $admin = User::factory()->create(['is_payroll_admin' => true]);
     $employer = PayrollEmployer::factory()->for($admin->currentTeam)->create();
     $factory = PayrollEmployee::factory()->recycle($employer);
-    $factory->create(['pay_basis' => PayBasis::Hourly, 'recurring' => [['type' => 'addition', 'label' => 'Allowance', 'sen' => 2_000]]]);
-    $factory->create(['pay_basis' => PayBasis::Daily, 'starts_on' => '2026-12-31']);
-    $factory->create();
+    $factory->create(['code' => 'EMP-01', 'pay_basis' => PayBasis::Hourly, 'recurring' => [['type' => 'addition', 'label' => 'Allowance', 'sen' => 2_000]]]);
+    $factory->create(['code' => 'EMP-02', 'pay_basis' => PayBasis::Daily, 'starts_on' => '2026-12-31']);
+    $factory->create(['code' => 'EMP-03']);
     $this->actingAs($admin);
     $run = createWorkWorksheet($employer, '2026-12');
     [$hourly, $daily, $monthly] = $run->rows;

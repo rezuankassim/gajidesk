@@ -61,6 +61,7 @@ import {
     money,
     monthName,
     Panel,
+    payBasisOptions,
     PayTotals,
     selectClass,
     usePayrollTeam,
@@ -72,6 +73,7 @@ import { WorkTotalsSheet } from '@/components/payroll/work-totals-sheet';
 import type { WorkEmployee } from '@/components/payroll/work-totals-sheet';
 import {
     adjustments,
+    applyDirectoryPay,
     carryForward,
     destroy,
     directory,
@@ -96,6 +98,7 @@ type Review = {
     stale?: boolean;
     carried_from?: { run_id: number; month: string };
 };
+type DirectoryPay = { pay_basis: PayBasis; salary_sen: number };
 type Row = {
     id: number;
     inputs: {
@@ -111,6 +114,7 @@ type Row = {
         statutory: Record<string, Review>;
         proration: { sen: number; reason: string } | null;
     };
+    directory_pay: DirectoryPay | null;
     result: Result;
     delta: number | null;
     new_employee: boolean;
@@ -161,7 +165,10 @@ export default function Worksheet({
     const [issuesOnly, setIssuesOnly] = useState(false);
     const [selected, setSelected] = useState<number | null>(null);
     const [review, setReview] = useState(false);
-    const [workOpen, setWorkOpen] = useState(false);
+    const [workEntry, setWorkEntry] = useState<{
+        open: boolean;
+        employeeId: number | null;
+    }>({ open: false, employeeId: null });
     const [period, setPeriod] = useState(month);
     const createForm = useForm({ month });
     const finalizeForm = useForm({
@@ -239,7 +246,7 @@ export default function Worksheet({
                     <p className="mt-1 text-sm text-muted-foreground">
                         {previous
                             ? `Compared with finalised payroll for ${monthName(previous.month)}.`
-                            : 'Review monthly pay for salaried employees.'}
+                            : 'Review monthly pay for your employees.'}
                     </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -440,7 +447,12 @@ export default function Worksheet({
                                     ? 'Provisional net pay'
                                     : 'Net payable',
                                 tone: 'bg-accent text-accent-foreground',
-                                value: money(totals.net),
+                                value: money(
+                                    totals.unresolved > 0 &&
+                                        totals.unresolved === totals.headcount
+                                        ? null
+                                        : totals.net,
+                                ),
                                 note:
                                     totalNote || 'MYR · Employee take-home pay',
                             },
@@ -495,11 +507,22 @@ export default function Worksheet({
                                 {!finalised && workEmployees.length > 0 && (
                                     <WorkTotalsSheet
                                         key={run.id}
-                                        employees={workEmployees}
+                                        employees={workEmployees.filter(
+                                            (employee) =>
+                                                workEntry.employeeId === null ||
+                                                workEntry.employeeId ===
+                                                    employee.id,
+                                        )}
                                         run={run}
                                         month={month}
-                                        open={workOpen}
-                                        onOpenChange={setWorkOpen}
+                                        open={workEntry.open}
+                                        onOpenChange={(open) =>
+                                            setWorkEntry((entry) =>
+                                                open
+                                                    ? { open, employeeId: null }
+                                                    : { ...entry, open },
+                                            )
+                                        }
                                     />
                                 )}
                                 {!finalised && (
@@ -599,8 +622,47 @@ export default function Worksheet({
                                                     </span>
                                                 </button>
                                             </td>
+                                            <td className="px-3 py-3.5 text-right whitespace-nowrap text-muted-foreground tabular-nums">
+                                                {money(employee.result.basic)}
+                                                {employee.directory_pay ? (
+                                                    <Button
+                                                        variant="link"
+                                                        size="sm"
+                                                        className="ml-auto flex px-0"
+                                                        onClick={() =>
+                                                            setSelected(
+                                                                employee.id,
+                                                            )
+                                                        }
+                                                    >
+                                                        Review directory pay
+                                                    </Button>
+                                                ) : (
+                                                    !finalised &&
+                                                    workUnit(employee) && (
+                                                        <Button
+                                                            variant="link"
+                                                            size="sm"
+                                                            className="ml-auto flex px-0"
+                                                            onClick={() =>
+                                                                setWorkEntry({
+                                                                    open: true,
+                                                                    employeeId:
+                                                                        employee.id,
+                                                                })
+                                                            }
+                                                        >
+                                                            {needsWorkTotals(
+                                                                employee,
+                                                            )
+                                                                ? 'Enter'
+                                                                : 'Edit'}{' '}
+                                                            {workUnit(employee)}
+                                                        </Button>
+                                                    )
+                                                )}
+                                            </td>
                                             {[
-                                                employee.result.basic,
                                                 employee.result.additions,
                                                 employee.result.reimbursements,
                                                 reviewedAmount(
@@ -611,17 +673,17 @@ export default function Worksheet({
                                             ].map((amount, i) => (
                                                 <td
                                                     key={i}
-                                                    className={`px-3 py-3.5 text-right whitespace-nowrap tabular-nums ${i === 4 ? 'font-semibold' : 'text-muted-foreground'}`}
+                                                    className={`px-3 py-3.5 text-right whitespace-nowrap tabular-nums ${i === 3 ? 'font-semibold' : 'text-muted-foreground'}`}
                                                 >
                                                     {money(amount)}
-                                                    {i === 4 &&
+                                                    {i === 3 &&
                                                         employee.result
                                                             .estimated && (
                                                             <span className="block text-[11px] font-normal text-muted-foreground">
                                                                 Provisional
                                                             </span>
                                                         )}
-                                                    {i === 4 &&
+                                                    {i === 3 &&
                                                         amount === 0 && (
                                                             <span className="block text-[11px] font-normal text-muted-foreground">
                                                                 Excluded from
@@ -641,9 +703,11 @@ export default function Worksheet({
                                                             needsWorkTotals(
                                                                 employee,
                                                             )
-                                                                ? setWorkOpen(
-                                                                      true,
-                                                                  )
+                                                                ? setWorkEntry({
+                                                                      open: true,
+                                                                      employeeId:
+                                                                          employee.id,
+                                                                  })
                                                                 : setSelected(
                                                                       employee.id,
                                                                   )
@@ -810,6 +874,29 @@ export default function Worksheet({
                             </SheetDescription>
                         </div>
                         <div className="grid gap-5 p-5">
+                            {row.directory_pay && (
+                                <DirectoryPayEditor
+                                    key={row.id}
+                                    row={row}
+                                    pay={row.directory_pay}
+                                    run={run}
+                                />
+                            )}
+                            {!finalised && workUnit(row) && (
+                                <Button
+                                    variant="outline"
+                                    onClick={() => {
+                                        setSelected(null);
+                                        setWorkEntry({
+                                            open: true,
+                                            employeeId: row.id,
+                                        });
+                                    }}
+                                >
+                                    {needsWorkTotals(row) ? 'Enter' : 'Edit'}{' '}
+                                    {workUnit(row)}
+                                </Button>
+                            )}
                             <PayTotals
                                 totals={{
                                     ...row.result,
@@ -896,22 +983,12 @@ export default function Worksheet({
                             ) : (
                                 <>
                                     <AdjustmentEditor
-                                        key={`pay-${row.id}`}
+                                        key={`pay-${row.id}-${row.inputs.pay_basis}-${row.inputs.salary_sen}`}
                                         row={row}
                                         run={run}
                                         labels={adjustmentLabels}
                                     />
-                                    {needsWorkTotals(row) ? (
-                                        <Button
-                                            variant="outline"
-                                            onClick={() => {
-                                                setSelected(null);
-                                                setWorkOpen(true);
-                                            }}
-                                        >
-                                            Enter days and hours
-                                        </Button>
-                                    ) : (
+                                    {!needsWorkTotals(row) && (
                                         <StatutoryEditor
                                             key={`review-${row.id}`}
                                             row={row}
@@ -933,10 +1010,60 @@ export default function Worksheet({
 }
 
 function needsWorkTotals(row: Row) {
+    return workUnit(row) !== null && row.inputs.work_units == null;
+}
+
+function workUnit(row: Row) {
+    switch (row.inputs.pay_basis) {
+        case 'daily':
+            return 'days';
+        case 'hourly':
+            return 'hours';
+        default:
+            return null;
+    }
+}
+
+function DirectoryPayEditor({
+    row,
+    pay,
+    run,
+}: {
+    row: Row;
+    pay: DirectoryPay;
+    run: Run;
+}) {
+    const { id: team } = usePayrollTeam();
+    const form = useForm({ revision: run.revision, ...pay });
+    const currentBasis = row.inputs.pay_basis ?? 'monthly';
+    const changesUnit =
+        currentBasis !== pay.pay_basis && row.inputs.work_units != null;
+
     return (
-        (row.inputs.pay_basis === 'daily' ||
-            row.inputs.pay_basis === 'hourly') &&
-        row.inputs.work_units == null
+        <section className="grid gap-2">
+            <h3 className="text-sm font-semibold">Directory pay changed</h3>
+            <p className="text-sm text-muted-foreground">
+                This worksheet uses {money(row.inputs.salary_sen)}/
+                {payBasisOptions[currentBasis].unit}. The directory now uses{' '}
+                {money(pay.salary_sen)}/{payBasisOptions[pay.pay_basis].unit}.
+                {changesUnit &&
+                    ' Applying the new pay basis clears the saved hours or days.'}
+            </p>
+            <Errors errors={form.errors} />
+            <Button
+                className="justify-self-start"
+                disabled={form.processing}
+                onClick={() => {
+                    form.transform(() => ({ revision: run.revision, ...pay }));
+                    form.patch(applyDirectoryPay.url([team, run.id, row.id]), {
+                        preserveScroll: true,
+                    });
+                }}
+            >
+                {form.processing && <Spinner data-icon="inline-start" />}
+                Apply directory pay
+            </Button>
+        </section>
     );
 }
 

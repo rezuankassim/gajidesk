@@ -29,15 +29,23 @@ class WorksheetController extends Controller
         $prior = $run && $run->finalised_at === null ? $payroll->previousFinalisedRun($run) : null;
         $comparison = $run ? $payroll->comparison($run, $prior) : null;
         $previousRows = $comparison['rows'] ?? [];
-        $rows = $run?->rows->map(function (PayrollRow $row) use ($calculator, $previousRows, $comparison): array {
+        $directoryEmployees = $employer && $run && $run->finalised_at === null
+            ? $employer->employees()->whereKey($run->rows->pluck('payroll_employee_id')->all())->get(['id', 'pay_basis', 'salary_sen'])->keyBy('id')
+            : collect();
+        $rows = $run?->rows->map(function (PayrollRow $row) use ($calculator, $previousRows, $comparison, $directoryEmployees): array {
             $result = $row->result ?? $calculator->calculate($row->inputs);
             $previous = $previousRows[$row->payroll_employee_id]['result'] ?? null;
             $canCompare = $result['net'] !== null && ($previous['net'] ?? null) !== null;
             $changes = $canCompare ? $calculator->changes($result, $previous) : [];
+            $employee = $directoryEmployees->get($row->payroll_employee_id);
+            $directoryPayChanged = $employee !== null && (
+                $employee->pay_basis !== PayrollCalculator::payBasis($row->inputs) || $employee->salary_sen !== $row->inputs['salary_sen']
+            );
 
             return [
                 'id' => $row->id,
                 'inputs' => $row->inputs,
+                'directory_pay' => $directoryPayChanged ? ['pay_basis' => $employee->pay_basis->value, 'salary_sen' => $employee->salary_sen] : null,
                 'result' => $result,
                 'delta' => $canCompare ? $result['net'] - $previous['net'] : null,
                 'new_employee' => $comparison !== null && $previous === null,
@@ -120,6 +128,20 @@ class WorksheetController extends Controller
 
         $payroll->saveWorkTotals($payrollTeam, $run, (int) $validated['revision'], $validated['rows']);
         Inertia::flash('toast', ['type' => 'success', 'message' => 'Days and hours saved.']);
+
+        return back();
+    }
+
+    public function applyDirectoryPay(Request $request, Team $payrollTeam, int $run, int $row, ManagePayroll $payroll): RedirectResponse
+    {
+        $validated = $request->validate([
+            'revision' => ['required', 'integer', 'min:0'],
+            'pay_basis' => ['required', Rule::enum(PayBasis::class)],
+            'salary_sen' => ['required', 'integer', 'min:0'],
+        ]);
+
+        $payroll->applyDirectoryPay($payrollTeam, $run, $row, (int) $validated['revision'], PayBasis::from($validated['pay_basis']), (int) $validated['salary_sen']);
+        Inertia::flash('toast', ['type' => 'success', 'message' => 'Directory pay applied to this worksheet.']);
 
         return back();
     }

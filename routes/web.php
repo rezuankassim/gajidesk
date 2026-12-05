@@ -34,6 +34,7 @@ Route::prefix('payroll/{payroll_team:id}')->name('payroll.')
         Route::post('/runs', [WorksheetController::class, 'store'])->name('store');
         Route::delete('/runs/{run}', [WorksheetController::class, 'destroy'])->name('destroy');
         Route::patch('/runs/{run}/work-totals', [WorksheetController::class, 'workTotals'])->name('work-totals');
+        Route::patch('/runs/{run}/rows/{row}/directory-pay', [WorksheetController::class, 'applyDirectoryPay'])->name('apply-directory-pay');
         Route::patch('/runs/{run}/rows/{row}/adjustments', [WorksheetController::class, 'adjustments'])->name('adjustments');
         Route::patch('/runs/{run}/rows/{row}/statutory', [WorksheetController::class, 'statutory'])->name('statutory');
         Route::post('/runs/{run}/statutory/carry-forward', [WorksheetController::class, 'carryForward'])->name('carry-forward');

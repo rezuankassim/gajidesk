@@ -124,6 +124,35 @@ class ManagePayroll
         });
     }
 
+    public function applyDirectoryPay(Team $team, int $runId, int $rowId, int $revision, PayBasis $basis, int $rate): void
+    {
+        $this->locked($team, function (PayrollEmployer $employer) use ($runId, $rowId, $revision, $basis, $rate): void {
+            $run = $employer->runs()->findOrFail($runId);
+            $row = $run->rows()->findOrFail($rowId);
+            $this->checkRevision($run, $revision);
+            $employee = $employer->employees()->findOrFail($row->payroll_employee_id);
+
+            if ($employee->pay_basis !== $basis || $employee->salary_sen !== $rate) {
+                throw ValidationException::withMessages(['run' => 'The directory pay rate changed. Review the latest rate and try again.']);
+            }
+
+            $inputs = $row->inputs;
+            $basisChanged = PayrollCalculator::payBasis($inputs) !== $basis;
+            if (! $basisChanged && $inputs['salary_sen'] === $rate) {
+                return;
+            }
+
+            $inputs['pay_basis'] = $basis->value;
+            $inputs['salary_sen'] = $rate;
+            $inputs['work_units'] = $basisChanged ? null : ($inputs['work_units'] ?? null);
+            $inputs['proration'] = null;
+            $inputs['statutory'] = array_map(fn (array $review): array => [...$review, 'stale' => true], $inputs['statutory']);
+
+            $row->update(['inputs' => $inputs]);
+            $run->increment('revision');
+        });
+    }
+
     public function fillMissingStatutory(Team $team, int $runId, int $revision, int $sourceId): int
     {
         return $this->locked($team, function (PayrollEmployer $employer) use ($runId, $revision, $sourceId): int {
