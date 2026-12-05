@@ -140,7 +140,7 @@ it('calculates and finalises mixed pay using the saved rate and worked units', f
     $this->patch($endpoint, [
         'revision' => $run->revision,
         'rows' => [
-            ['row_id' => $dailyRow->id, 'days' => '1.50'],
+            ['row_id' => $dailyRow->id, 'days' => '32.50'],
             ['row_id' => $hourlyRow->id, 'hours' => 1, 'minutes' => '30'],
         ],
     ])->assertSessionHasNoErrors();
@@ -149,8 +149,8 @@ it('calculates and finalises mixed pay using the saved rate and worked units', f
     $this->get(route('payroll.index', ['payroll_team' => $employer->team_id, 'month' => '2026-12']))->assertInertia(fn ($page) => $page
         ->where('rows.0.result.basic', 320_000)
         ->where('rows.1.inputs.partial_month', true)
-        ->where('rows.1.inputs.work_units', 150)
-        ->where('rows.1.result.basic', 15_152)
+        ->where('rows.1.inputs.work_units', 3_250)
+        ->where('rows.1.result.basic', 328_283)
         ->where('rows.2.inputs.pay_basis', 'hourly')
         ->where('rows.2.inputs.work_units', 90)
         ->where('rows.2.result.basic', 1_502));
@@ -160,7 +160,7 @@ it('calculates and finalises mixed pay using the saved rate and worked units', f
         ->where('result.net', 1_502)
         ->where('result.items.0.detail', '1h 30m × RM10.01/hour'));
     $this->get(route('payroll.payment', [$employer->team_id, $run]))->assertInertia(fn ($page) => $page
-        ->where('batch.total', 336_654));
+        ->where('batch.total', 649_785));
 });
 
 it('rolls back invalid batches and distinguishes cleared and zero worked totals', function () {
@@ -176,8 +176,8 @@ it('rolls back invalid batches and distinguishes cleared and zero worked totals'
     $endpoint = route('payroll.work-totals', [$employer->team_id, $run]);
     $hourlyZero = ['row_id' => $hourly->id, 'minutes' => '00'];
 
-    $this->patch($endpoint, ['revision' => 0, 'rows' => [$hourlyZero, ['row_id' => $daily->id, 'days' => '1.01']]])
-        ->assertSessionHasErrors('rows.1.days');
+    $this->patch($endpoint, ['revision' => 0, 'rows' => [$hourlyZero, ['row_id' => $daily->id, 'hours' => '1']]])
+        ->assertSessionHasErrors('rows.1.row_id');
     expect($hourly->refresh()->inputs['work_units'])->toBeNull();
     expect($run->refresh()->revision)->toBe(0);
     $this->patch($endpoint, ['revision' => 0, 'rows' => [['row_id' => $hourly->id, 'minutes' => '60']]])

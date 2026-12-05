@@ -357,19 +357,13 @@ class ManagePayroll
             throw ValidationException::withMessages(["rows.$index.row_id" => 'Enter a total that matches the employee’s pay basis.']);
         }
 
+        if ($basis === PayBasis::Daily) {
+            return $days === null ? null : PayrollCalculator::sen($days);
+        }
+
         $start = Carbon::parse(max($period, $inputs['starts_on']), 'UTC');
         $end = Carbon::parse(min($periodEnd, $inputs['ends_on'] ?? $periodEnd), 'UTC');
         $activeDays = (int) $start->diffInDays($end) + 1;
-
-        if ($basis === PayBasis::Daily) {
-            $units = $days === null ? null : PayrollCalculator::sen($days);
-            if ($units > $activeDays * 100) {
-                throw ValidationException::withMessages(["rows.$index.days" => 'Days worked cannot exceed the employee’s active days this month.']);
-            }
-
-            return $units;
-        }
-
         $units = $hours === null && $minutes === null ? null : (int) $hours * 60 + (int) $minutes;
         if ($units > $activeDays * 24 * 60) {
             throw ValidationException::withMessages(["rows.$index.hours" => 'Hours worked cannot exceed the employee’s active time this month.']);

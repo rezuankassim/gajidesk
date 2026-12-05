@@ -48,10 +48,8 @@ function previewBasic(employee: WorkEmployee, entry: Entry): number | null {
 
         const [whole, fraction = ''] = entry.days.split('.');
         const hundredths =
-            Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
-        return hundredths <= 3_100
-            ? Math.floor((employee.rate * hundredths + 50) / 100)
-            : null;
+            BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0'));
+        return Number((BigInt(employee.rate) * hundredths + 50n) / 100n);
     }
 
     if (
