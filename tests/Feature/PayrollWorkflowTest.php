@@ -371,6 +371,37 @@ it('accepts inapplicable entries without reasons and verifies optional employee 
     expect(array_column($payslip, 'sen', 'key'))->toHaveKey('skbbk_employee', 2_500)->not->toHaveKey('pcb_employee');
 });
 
+it('includes saved deduction notes and amounts in the finalised payslip', function () {
+    [$admin, $prior, $draft] = seedPayroll();
+    $team = $admin->currentTeam;
+    $row = $draft->rows()->firstOrFail();
+    $this->actingAs($admin);
+
+    $this->patch(route('payroll.adjustments', [$team->id, $draft, $row]), [
+        'revision' => $draft->revision,
+        'adjustments' => [
+            ['type' => 'unpaid_leave', 'amount' => '109.62', 'reason' => '1.5 Days'],
+            ['type' => 'deduction', 'label' => 'Advance repayment', 'amount' => '15.00'],
+        ],
+    ])->assertSessionHasNoErrors();
+    $this->patch(route('payroll.statutory', [$team->id, $draft, $row]), [
+        'revision' => $draft->refresh()->revision,
+        'statutory' => statutoryInput(),
+    ])->assertSessionHasNoErrors();
+    resolvePayrollJoiner($team, $draft);
+    $this->post(route('payroll.finalise', [$team->id, $draft]), [
+        'revision' => $draft->refresh()->revision,
+        'comparison_id' => $prior->id,
+    ])->assertSessionHasNoErrors();
+
+    $items = $this->get(route('payroll.payslip', [$team->id, $draft, $row]))
+        ->assertOk()->inertiaProps('result.items');
+
+    $deductions = collect($items)->where('bucket', 'deductions')->keyBy('label');
+    expect($deductions['Unpaid leave'])->toMatchArray(['reason' => '1.5 Days', 'sen' => 10_962]);
+    expect($deductions['Advance repayment'])->toMatchArray(['reason' => null, 'sen' => 1_500]);
+});
+
 it('exports stable finalised amounts and leading zeros without reflecting later employee edits', function () {
     [$admin, $prior, $draft] = seedPayroll();
     $team = $admin->currentTeam;

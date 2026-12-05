@@ -234,3 +234,25 @@
     outline: 2px solid var(--primary);
     outline-offset: 2px;
 }
+
+@page payroll-payslip {
+    size: A4;
+    margin: 13mm 14mm;
+}
+
+@media print {
+    html:has(.payroll-payslip) {
+        page: payroll-payslip;
+    }
+
+    .payroll-shell:has(.payroll-payslip) {
+        --color-background: #fff;
+        --color-card: #fff;
+        --color-foreground: #151515;
+        --color-muted-foreground: #494949;
+        --color-border: #bdbdbd;
+
+        display: block;
+        min-height: 0;
+    }
+}
