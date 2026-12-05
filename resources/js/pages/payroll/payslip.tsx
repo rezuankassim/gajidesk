@@ -7,7 +7,7 @@ import {
     usePayrollTeam,
     Workspace,
 } from '@/components/payroll/workspace';
-import type { Employer, Item, Result } from '@/components/payroll/workspace';
+import type { Employer, Result } from '@/components/payroll/workspace';
 import { Button } from '@/components/ui/button';
 import { index } from '@/routes/payroll';
 
@@ -17,18 +17,6 @@ const sections = [
     ['deductions', 'Employee deductions'],
     ['contributions', 'Employer contributions'],
 ] as const;
-
-function deductionNote(item: Item): string | undefined {
-    if (
-        item.bucket === 'deductions' &&
-        (item.key.startsWith('adjustments:') ||
-            item.key.startsWith('recurring:'))
-    ) {
-        return item.reason?.trim();
-    }
-
-    return undefined;
-}
 
 export default function Payslip({
     employer,
@@ -110,29 +98,24 @@ export default function Payslip({
                                         {label}
                                     </h2>
                                     <dl>
-                                        {items.map((item, i) => {
-                                            const detail =
-                                                item.detail ||
-                                                deductionNote(item);
-                                            return (
-                                                <div
-                                                    key={i}
-                                                    className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 border-b border-border/60 py-2.5 last:border-0 print:break-inside-avoid print:py-1"
-                                                >
-                                                    <dt className="wrap-anywhere">
-                                                        {item.label}
-                                                        {detail && (
-                                                            <span className="mt-0.5 block text-xs whitespace-pre-line text-muted-foreground">
-                                                                {detail}
-                                                            </span>
-                                                        )}
-                                                    </dt>
-                                                    <dd className="text-right whitespace-nowrap tabular-nums">
-                                                        {money(item.sen)}
-                                                    </dd>
-                                                </div>
-                                            );
-                                        })}
+                                        {items.map((item, i) => (
+                                            <div
+                                                key={i}
+                                                className="grid grid-cols-[minmax(0,1fr)_auto] gap-3 border-b border-border/60 py-2.5 last:border-0 print:break-inside-avoid print:py-1"
+                                            >
+                                                <dt className="wrap-anywhere">
+                                                    {item.label}
+                                                    {item.detail && (
+                                                        <span className="mt-0.5 block text-xs whitespace-pre-line text-muted-foreground">
+                                                            {item.detail}
+                                                        </span>
+                                                    )}
+                                                </dt>
+                                                <dd className="text-right whitespace-nowrap tabular-nums">
+                                                    {money(item.sen)}
+                                                </dd>
+                                            </div>
+                                        ))}
                                     </dl>
                                 </section>
                             )

@@ -269,12 +269,24 @@ class WorksheetController extends Controller
     {
         $run = $payrollTeam->payrollEmployer()->firstOrFail()->runs()->whereNotNull('finalised_at')->findOrFail($run);
         $row = $run->rows()->findOrFail($row);
+        $result = $row->result;
+        $result['items'] = array_map(function (array $item): array {
+            if (blank($item['detail'] ?? null) && Str::startsWith($item['key'], ['adjustments:', 'recurring:'])) {
+                $note = trim($item['reason'] ?? '');
+
+                if ($note !== '') {
+                    $item['detail'] = $note;
+                }
+            }
+
+            return $item;
+        }, $result['items']);
 
         return Inertia::render('payroll/payslip', [
             'employer' => $run->employer_snapshot,
             'month' => substr($run->period, 0, 7),
             'employee' => Arr::only($row->inputs, ['name', 'code']),
-            'result' => $row->result,
+            'result' => $result,
         ]);
     }
 

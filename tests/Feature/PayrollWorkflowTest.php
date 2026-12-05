@@ -371,7 +371,7 @@ it('accepts inapplicable entries without reasons and verifies optional employee 
     expect(array_column($payslip, 'sen', 'key'))->toHaveKey('skbbk_employee', 2_500)->not->toHaveKey('pcb_employee');
 });
 
-it('includes saved deduction notes and amounts in the finalised payslip', function () {
+it('includes saved payroll items with their notes and amounts in the finalised payslip', function () {
     [$admin, $prior, $draft] = seedPayroll();
     $team = $admin->currentTeam;
     $row = $draft->rows()->firstOrFail();
@@ -380,8 +380,12 @@ it('includes saved deduction notes and amounts in the finalised payslip', functi
     $this->patch(route('payroll.adjustments', [$team->id, $draft, $row]), [
         'revision' => $draft->revision,
         'adjustments' => [
+            ['type' => 'addition', 'label' => 'Commission', 'amount' => '250.00', 'reason' => 'November sales'],
+            ['type' => 'overtime', 'amount' => '75.50', 'reason' => '3 hours'],
+            ['type' => 'deduction', 'label' => 'Late arrival', 'amount' => '12.00', 'reason' => '20 minutes'],
             ['type' => 'unpaid_leave', 'amount' => '109.62', 'reason' => '1.5 Days'],
             ['type' => 'deduction', 'label' => 'Advance repayment', 'amount' => '15.00'],
+            ['type' => 'reimbursement', 'label' => 'Equipment reimbursement', 'amount' => '85.00', 'reason' => 'Keyboard purchase'],
         ],
     ])->assertSessionHasNoErrors();
     $this->patch(route('payroll.statutory', [$team->id, $draft, $row]), [
@@ -397,9 +401,15 @@ it('includes saved deduction notes and amounts in the finalised payslip', functi
     $items = $this->get(route('payroll.payslip', [$team->id, $draft, $row]))
         ->assertOk()->inertiaProps('result.items');
 
-    $deductions = collect($items)->where('bucket', 'deductions')->keyBy('label');
-    expect($deductions['Unpaid leave'])->toMatchArray(['reason' => '1.5 Days', 'sen' => 10_962]);
-    expect($deductions['Advance repayment'])->toMatchArray(['reason' => null, 'sen' => 1_500]);
+    $items = array_column($items, null, 'label');
+    expect($items['Commission'])->toMatchArray(['bucket' => 'earnings', 'detail' => 'November sales', 'sen' => 25_000]);
+    expect($items['Overtime'])->toMatchArray(['bucket' => 'earnings', 'detail' => '3 hours', 'sen' => 7_550]);
+    expect($items['Late arrival'])->toMatchArray(['bucket' => 'deductions', 'detail' => '20 minutes', 'sen' => 1_200]);
+    expect($items['Unpaid leave'])->toMatchArray(['bucket' => 'deductions', 'detail' => '1.5 Days', 'sen' => 10_962]);
+    expect($items['Advance repayment'])->toMatchArray(['bucket' => 'deductions', 'sen' => 1_500])->not->toHaveKey('detail');
+    expect($items['Equipment reimbursement'])->toMatchArray(['bucket' => 'reimbursements', 'detail' => 'Keyboard purchase', 'sen' => 8_500]);
+    expect($items['Transport allowance'])->toMatchArray(['bucket' => 'earnings', 'sen' => 15_000]);
+    expect($items['EPF employee'])->not->toHaveKey('detail');
 });
 
 it('exports stable finalised amounts and leading zeros without reflecting later employee edits', function () {
