@@ -91,8 +91,11 @@ class ManagePayroll
         $this->locked($team, function (PayrollEmployer $employer) use ($runId, $revision, $totals): void {
             $run = $employer->runs()->with('rows')->findOrFail($runId);
             $this->checkRevision($run, $revision);
+            if ($run->finalised_at !== null && count($totals) !== 1) {
+                throw ValidationException::withMessages(['run' => 'Edit one employee’s worked totals at a time in finalised payroll.']);
+            }
             $rows = $run->rows->keyBy('id');
-            $prior = $this->previousFinalisedRun($run);
+            $prior = $run->finalised_at === null ? $this->previousFinalisedRun($run) : null;
             $priorRows = $prior?->rows->keyBy('payroll_employee_id');
             $periodEnd = Carbon::parse($run->period)->endOfMonth()->toDateString();
             $changed = false;
@@ -101,7 +104,7 @@ class ManagePayroll
                 $row = $rows->get((int) $total['row_id']);
                 abort_if($row === null, 404);
 
-                $inputs = $row->inputs;
+                $inputs = $this->editableInputs($run, $row);
                 $previousUnits = $inputs['work_units'] ?? null;
                 $workUnits = $this->workUnits($inputs, $total, $index, $run->period, $periodEnd);
                 if ($workUnits === $previousUnits) {
@@ -114,7 +117,7 @@ class ManagePayroll
                     $inputs['statutory'] += $this->carriedStatutory($inputs, $source->inputs, $prior);
                 }
 
-                $row->update(['inputs' => $inputs]);
+                $this->saveInputs($run, $row, $inputs);
                 $changed = true;
             }
 
@@ -130,13 +133,13 @@ class ManagePayroll
             $run = $employer->runs()->findOrFail($runId);
             $row = $run->rows()->findOrFail($rowId);
             $this->checkRevision($run, $revision);
+            $inputs = $this->editableInputs($run, $row);
             $employee = $employer->employees()->findOrFail($row->payroll_employee_id);
 
             if ($employee->pay_basis !== $basis || $employee->salary_sen !== $rate) {
                 throw ValidationException::withMessages(['run' => 'The directory pay rate changed. Review the latest rate and try again.']);
             }
 
-            $inputs = $row->inputs;
             $basisChanged = PayrollCalculator::payBasis($inputs) !== $basis;
             if (! $basisChanged && $inputs['salary_sen'] === $rate) {
                 return;
@@ -148,7 +151,7 @@ class ManagePayroll
             $inputs['proration'] = null;
             $inputs['statutory'] = array_map(fn (array $review): array => [...$review, 'stale' => true], $inputs['statutory']);
 
-            $row->update(['inputs' => $inputs]);
+            $this->saveInputs($run, $row, $inputs);
             $run->increment('revision');
         });
     }
@@ -158,6 +161,9 @@ class ManagePayroll
         return $this->locked($team, function (PayrollEmployer $employer) use ($runId, $revision, $sourceId): int {
             $run = $employer->runs()->with('rows')->findOrFail($runId);
             $this->checkRevision($run, $revision);
+            if ($run->finalised_at !== null) {
+                throw ValidationException::withMessages(['run' => 'Statutory carry-forward is only available for draft payroll.']);
+            }
             $prior = $this->previousFinalisedRun($run);
 
             if ($prior === null || $prior->id !== $sourceId) {
@@ -207,12 +213,45 @@ class ManagePayroll
             $run = $employer->runs()->findOrFail($runId);
             $row = $run->rows()->findOrFail($rowId);
             $this->checkRevision($run, $revision);
-            $inputs = $change($row->inputs);
+            $inputs = $this->editableInputs($run, $row);
+            $updated = $change($inputs);
 
-            if ($inputs !== $row->inputs) {
-                $row->update(['inputs' => $inputs]);
+            if ($updated !== $inputs) {
+                $this->saveInputs($run, $row, $updated);
                 $run->increment('revision');
             }
+        });
+    }
+
+    /** @param 'start'|'apply'|'discard' $action */
+    public function correctRow(Team $team, int $runId, int $rowId, int $revision, string $action): void
+    {
+        $this->locked($team, function (PayrollEmployer $employer) use ($runId, $rowId, $revision, $action): void {
+            $run = $employer->runs()->whereNotNull('finalised_at')->findOrFail($runId);
+            $row = $run->rows()->findOrFail($rowId);
+            $this->checkRevision($run, $revision);
+
+            if ($action === 'start') {
+                if ($row->correction_inputs !== null) {
+                    return;
+                }
+
+                $row->forceFill(['correction_inputs' => $row->inputs])->save();
+            } else {
+                $inputs = $this->editableInputs($run, $row);
+                if ($action === 'apply' && $inputs !== $row->inputs) {
+                    $result = $this->calculator->calculate($inputs);
+                    if ($result['issues'] !== []) {
+                        throw ValidationException::withMessages(['run' => implode('. ', $result['issues']).'.']);
+                    }
+
+                    $row->forceFill(['inputs' => $inputs, 'result' => $result]);
+                }
+
+                $row->forceFill(['correction_inputs' => null])->save();
+            }
+
+            $run->increment('revision');
         });
     }
 
@@ -374,8 +413,26 @@ class ManagePayroll
 
     private function checkRevision(PayrollRun $run, int $revision): void
     {
-        if ($run->finalised_at !== null || $run->revision !== $revision) {
+        if ($run->revision !== $revision) {
             throw ValidationException::withMessages(['run' => 'The worksheet changed. Review the latest values and try again.']);
         }
+    }
+
+    /** @return PayInputs */
+    private function editableInputs(PayrollRun $run, PayrollRow $row): array
+    {
+        if ($run->finalised_at === null) {
+            return $row->inputs;
+        }
+
+        return $row->correction_inputs
+            ?? throw ValidationException::withMessages(['run' => 'Open a correction to edit this finalised record.']);
+    }
+
+    /** @param PayInputs $inputs */
+    private function saveInputs(PayrollRun $run, PayrollRow $row, array $inputs): void
+    {
+        $column = $run->finalised_at === null ? 'inputs' : 'correction_inputs';
+        $row->forceFill([$column => $inputs])->save();
     }
 }

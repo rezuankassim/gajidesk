@@ -72,20 +72,24 @@ export function WorkTotalsSheet({
     month,
     open,
     onOpenChange,
+    showTrigger = true,
 }: {
     employees: WorkEmployee[];
     run: { id: number; revision: number };
     month: string;
     open: boolean;
     onOpenChange: (open: boolean) => void;
+    showTrigger?: boolean;
 }) {
     return (
         <Sheet open={open} onOpenChange={onOpenChange}>
-            <SheetTrigger asChild>
-                <Button variant="outline" className="min-h-11">
-                    Enter days and hours
-                </Button>
-            </SheetTrigger>
+            {showTrigger && (
+                <SheetTrigger asChild>
+                    <Button variant="outline" className="min-h-11">
+                        Enter days and hours
+                    </Button>
+                </SheetTrigger>
+            )}
             <SheetContent className="payroll-theme w-full gap-0 sm:max-w-2xl">
                 <SheetHeader className="border-b px-5 pr-12">
                     <SheetTitle>

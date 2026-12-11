@@ -29,8 +29,11 @@ class WorksheetController extends Controller
         $prior = $run && $run->finalised_at === null ? $payroll->previousFinalisedRun($run) : null;
         $comparison = $run ? $payroll->comparison($run, $prior) : null;
         $previousRows = $comparison['rows'] ?? [];
-        $directoryEmployees = $employer && $run && $run->finalised_at === null
-            ? $employer->employees()->whereKey($run->rows->pluck('payroll_employee_id')->all())->get(['id', 'pay_basis', 'salary_sen'])->keyBy('id')
+        $editableEmployeeIds = $run?->rows
+            ->filter(fn (PayrollRow $row): bool => $run->finalised_at === null || $row->correction_inputs !== null)
+            ->pluck('payroll_employee_id')->all() ?? [];
+        $directoryEmployees = $employer && $editableEmployeeIds !== []
+            ? $employer->employees()->whereKey($editableEmployeeIds)->get(['id', 'pay_basis', 'salary_sen'])->keyBy('id')
             : collect();
         $rows = $run?->rows->map(function (PayrollRow $row) use ($calculator, $previousRows, $comparison, $directoryEmployees): array {
             $result = $row->result ?? $calculator->calculate($row->inputs);
@@ -38,14 +41,21 @@ class WorksheetController extends Controller
             $canCompare = $result['net'] !== null && ($previous['net'] ?? null) !== null;
             $changes = $canCompare ? $calculator->changes($result, $previous) : [];
             $employee = $directoryEmployees->get($row->payroll_employee_id);
+            $editableInputs = $row->correction_inputs ?? $row->inputs;
             $directoryPayChanged = $employee !== null && (
-                $employee->pay_basis !== PayrollCalculator::payBasis($row->inputs) || $employee->salary_sen !== $row->inputs['salary_sen']
+                $employee->pay_basis !== PayrollCalculator::payBasis($editableInputs) || $employee->salary_sen !== $editableInputs['salary_sen']
             );
+            $directoryPay = $directoryPayChanged ? ['pay_basis' => $employee->pay_basis->value, 'salary_sen' => $employee->salary_sen] : null;
 
             return [
                 'id' => $row->id,
                 'inputs' => $row->inputs,
-                'directory_pay' => $directoryPayChanged ? ['pay_basis' => $employee->pay_basis->value, 'salary_sen' => $employee->salary_sen] : null,
+                'directory_pay' => $row->correction_inputs === null ? $directoryPay : null,
+                'correction' => $row->correction_inputs === null ? null : [
+                    'inputs' => $row->correction_inputs,
+                    'result' => $calculator->calculate($row->correction_inputs),
+                    'directory_pay' => $directoryPay,
+                ],
                 'result' => $result,
                 'delta' => $canCompare ? $result['net'] - $previous['net'] : null,
                 'new_employee' => $comparison !== null && $previous === null,
@@ -249,6 +259,22 @@ class WorksheetController extends Controller
         $finalised = $payroll->finalise($payrollTeam, $run, (int) $validated['revision'], $request->user()->id, isset($validated['comparison_id']) ? (int) $validated['comparison_id'] : null);
 
         return $this->worksheet($payrollTeam, $finalised->period);
+    }
+
+    public function correctRow(Request $request, Team $payrollTeam, int $run, int $row, ManagePayroll $payroll): RedirectResponse
+    {
+        $validated = $request->validate([
+            'revision' => ['required', 'integer', 'min:0'],
+            'action' => ['required', Rule::in(['start', 'apply', 'discard'])],
+        ]);
+
+        $payroll->correctRow($payrollTeam, $run, $row, (int) $validated['revision'], $validated['action']);
+
+        if ($validated['action'] === 'apply') {
+            Inertia::flash('toast', ['type' => 'success', 'message' => 'Payroll record updated.']);
+        }
+
+        return back();
     }
 
     public function destroy(Request $request, Team $payrollTeam, int $run, ManagePayroll $payroll): RedirectResponse

@@ -16,16 +16,17 @@ use Illuminate\Database\Eloquent\Model;
  * @property int $payroll_run_id
  * @property int $payroll_employee_id
  * @property PayInputs $inputs
+ * @property PayInputs|null $correction_inputs
  * @property Beneficiary|null $beneficiary
  * @property PayResult|null $result
  */
 #[Fillable(['payroll_employee_id', 'inputs', 'beneficiary'])]
-#[Hidden(['beneficiary'])]
+#[Hidden(['beneficiary', 'correction_inputs'])]
 class PayrollRow extends Model
 {
     /** @return array<string, string> */
     protected function casts(): array
     {
-        return ['inputs' => 'array', 'result' => 'array', 'beneficiary' => 'encrypted:array'];
+        return ['inputs' => 'array', 'correction_inputs' => 'array', 'result' => 'array', 'beneficiary' => 'encrypted:array'];
     }
 }

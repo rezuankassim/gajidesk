@@ -72,10 +72,13 @@ it('opens the worksheet for the verified payroll administrator and protects ever
     $this->get(route('payroll.index', ['payroll_team' => $team]))->assertRedirect(route('login'));
     $fillEndpoint = route('payroll.carry-forward', [$team->id, $prior]);
     $this->post($fillEndpoint)->assertRedirect(route('login'));
+    $correctionEndpoint = route('payroll.correct-row', [$team->id, $prior, $row]);
+    $this->patch($correctionEndpoint)->assertRedirect(route('login'));
     $teamAdmin = User::factory()->create();
     $team->members()->attach($teamAdmin, ['role' => TeamRole::Admin]);
     $this->actingAs($teamAdmin);
     $this->get(route('payroll.directory', ['payroll_team' => $team]))->assertForbidden();
+    $this->patch($correctionEndpoint)->assertForbidden();
     $this->get(route('payroll.payslip', [$team->id, $prior, $row]))->assertForbidden();
     $this->post(route('payroll.download', [$team->id, $prior]))->assertForbidden();
     $this->post($fillEndpoint)->assertForbidden();
@@ -446,6 +449,84 @@ it('exports stable finalised amounts and leading zeros without reflecting later 
     $this->assertDatabaseHas('payroll_export_events', ['actor_id' => $admin->id, 'checksum' => hash('sha256', $first->getContent())]);
 });
 
+it('applies a correction to just one finalised record and refreshes its payslip and payment preview', function () {
+    [$admin, $run] = seedPayroll();
+    $team = $admin->currentTeam;
+    [$row, $other] = $run->rows;
+    $otherBefore = $other->getRawOriginal();
+    $finalisedAt = $run->finalised_at;
+    $publishedNet = $row->result['net'];
+    $worksheet = route('payroll.index', ['payroll_team' => $team, 'month' => '2026-10']);
+    $payslip = route('payroll.payslip', [$team->id, $run, $row]);
+    $payment = route('payroll.payment', [$team->id, $run]);
+    $correction = route('payroll.correct-row', [$team->id, $run, $row]);
+    $adjustments = [['type' => 'bonus', 'amount' => '100.00']];
+    $this->actingAs($admin)->from($worksheet);
+    $oldBatch = $this->get($payment)->inertiaProps('batch');
+
+    $this->patch($correction, ['action' => 'start', 'revision' => $run->revision])->assertSessionHasNoErrors();
+    $this->patch(route('payroll.adjustments', [$team->id, $run, $other]), [
+        'revision' => $run->refresh()->revision, 'adjustments' => $adjustments,
+    ])->assertSessionHasErrors('run');
+    $this->patch(route('payroll.adjustments', [$team->id, $run, $row]), [
+        'revision' => $run->revision, 'adjustments' => $adjustments,
+    ])->assertSessionHasNoErrors();
+    $this->patch($correction, ['action' => 'apply', 'revision' => $run->revision])->assertSessionHasErrors('run');
+    $this->patch($correction, ['action' => 'apply', 'revision' => $run->refresh()->revision])->assertSessionHasErrors('run');
+    $this->get($worksheet)->assertInertia(fn ($page) => $page
+        ->where('rows.0.result.net', $publishedNet)
+        ->where('rows.0.correction.inputs.adjustments.0.sen', 10_000)
+        ->where('rows.1.correction', null));
+    $this->get($payslip)->assertInertia(fn ($page) => $page->where('result.net', $publishedNet));
+    expect($this->get($payment)->inertiaProps('batch')['version'])->toBe($oldBatch['version']);
+
+    $reviews = array_map(fn (array $review): array => [
+        'basis' => $review['basis'],
+        'amount' => $review['basis'] === 'verified' ? PayrollCalculator::decimal($review['sen']) : null,
+        'reason' => 'Reverified after the bonus correction.',
+    ], $row->inputs['statutory']);
+    $this->patch(route('payroll.statutory', [$team->id, $run, $row]), [
+        'revision' => $run->revision, 'statutory' => $reviews,
+    ])->assertSessionHasNoErrors();
+    $this->patch($correction, ['action' => 'apply', 'revision' => $run->refresh()->revision])->assertSessionHasNoErrors();
+
+    expect($run->refresh()->finalised_at->equalTo($finalisedAt))->toBeTrue();
+    expect($other->refresh()->getRawOriginal())->toBe($otherBefore);
+    $this->get($worksheet)->assertInertia(fn ($page) => $page
+        ->where('rows.0.correction', null)
+        ->where('totals.net', $oldBatch['total'] + 10_000));
+    $this->get($payslip)->assertInertia(fn ($page) => $page->where('result.net', $publishedNet + 10_000));
+    $download = route('payroll.download', [$team->id, $run]);
+    $this->post($download, ['payment_date' => '2026-10-31', 'batch_version' => $oldBatch['version']])
+        ->assertSessionHasErrors('batch');
+    $newBatch = $this->get($payment)->inertiaProps('batch');
+    expect($newBatch['total'])->toBe($oldBatch['total'] + 10_000);
+    $preview = $this->post($download, ['payment_date' => '2026-10-31', 'batch_version' => $newBatch['version']])->assertOk();
+    expect(payrollCsvRows($preview->getContent())['EMP-001'][6])->toBe(PayrollCalculator::decimal($publishedNet + 10_000));
+});
+
+it('discards a correction without writing its saved edits to the finalised record', function () {
+    [$admin, $run, $draft] = seedPayroll();
+    $team = $admin->currentTeam;
+    $row = $run->rows()->firstOrFail();
+    $published = $row->only(['inputs', 'result']);
+    $endpoint = route('payroll.correct-row', [$team->id, $run, $row]);
+    $this->actingAs($admin);
+    $this->patch(route('payroll.correct-row', [$team->id, $draft, $draft->rows()->firstOrFail()]), [
+        'action' => 'start', 'revision' => $draft->revision,
+    ])->assertNotFound();
+    $this->patch($endpoint, ['action' => 'start', 'revision' => $run->revision])->assertSessionHasNoErrors();
+    $this->patch(route('payroll.adjustments', [$team->id, $run, $row]), [
+        'revision' => $run->refresh()->revision,
+        'adjustments' => [['type' => 'bonus', 'amount' => '100.00']],
+    ])->assertSessionHasNoErrors();
+
+    $this->patch($endpoint, ['action' => 'discard', 'revision' => $run->refresh()->revision])->assertSessionHasNoErrors();
+
+    expect($row->refresh()->only(['inputs', 'result']))->toBe($published);
+    expect($row->correction_inputs)->toBeNull();
+});
+
 it('exports bank transfers while showing separate payments and audits added beneficiary details', function () {
     [$admin, $prior, $draft] = seedPayroll();
     $team = $admin->currentTeam;
@@ -750,6 +831,9 @@ it('returns 404 for another teams payroll records even when the administrator be
     $this->get(route('payroll.directory', ['payroll_team' => $team]))->assertOk();
     $this->get(route('payroll.payslip', [$team->id, $finalised, $row]))->assertNotFound();
     $this->get(route('payroll.payment', [$team->id, $finalised]))->assertNotFound();
+    $this->patch(route('payroll.correct-row', [$team->id, $finalised, $row]), [
+        'action' => 'start', 'revision' => $finalised->revision,
+    ])->assertNotFound();
     $this->post(route('payroll.download', [$team->id, $finalised]), $payment)->assertNotFound();
     $this->post(route('payroll.correct', [$team->id, $finalised, $row]), [
         ...$payment,

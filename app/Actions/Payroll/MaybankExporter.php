@@ -45,6 +45,7 @@ class MaybankExporter
         $outsideTransfers = [];
         $excluded = [];
         $revisions = [];
+        $amounts = [];
         $total = 0;
         $outsideTransferTotal = 0;
 
@@ -70,6 +71,7 @@ class MaybankExporter
                 'net' => $net,
             ];
             $revisions[$row->id] = $recipient['revision'];
+            $amounts[$row->id] = $net;
             if ($missing !== []) {
                 $outsideTransfers[] = $recipient;
                 $outsideTransferTotal += $net;
@@ -82,7 +84,7 @@ class MaybankExporter
         }
 
         $version = hash_hmac('sha256', json_encode([
-            self::PREVIEW_FORMAT, $run->id, $paymentDate, $revisions, array_column($recipients, 'row_id'),
+            self::PREVIEW_FORMAT, $run->id, $paymentDate, $revisions, $amounts, array_column($recipients, 'row_id'),
         ], JSON_THROW_ON_ERROR), config('app.key'));
 
         return [

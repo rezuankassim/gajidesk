@@ -163,6 +163,38 @@ it('calculates and finalises mixed pay using the saved rate and worked units', f
         ->where('batch.total', 649_785));
 });
 
+it('corrects worked totals for one employee in a finalised payroll', function () {
+    $admin = User::factory()->create(['is_payroll_admin' => true]);
+    $employer = PayrollEmployer::factory()->for($admin->currentTeam)->create();
+    $factory = PayrollEmployee::factory()->recycle($employer);
+    $factory->create(['code' => 'EMP-01', 'pay_basis' => PayBasis::Daily, 'salary_sen' => 10_000]);
+    $factory->create(['code' => 'EMP-02', 'pay_basis' => PayBasis::Daily, 'salary_sen' => 10_000]);
+    $this->actingAs($admin);
+    $run = createWorkWorksheet($employer, '2026-12');
+    [$row, $other] = $run->rows;
+    $work = route('payroll.work-totals', [$employer->team_id, $run]);
+    $entries = [['row_id' => $row->id, 'days' => '10'], ['row_id' => $other->id, 'days' => '10']];
+    $this->patch($work, ['revision' => $run->revision, 'rows' => $entries])->assertSessionHasNoErrors();
+    reviewWorkWorksheet($employer, $run);
+    $this->post(route('payroll.finalise', [$employer->team_id, $run]), [
+        'revision' => $run->refresh()->revision,
+    ])->assertSessionHasNoErrors();
+
+    $correction = route('payroll.correct-row', [$employer->team_id, $run, $row]);
+    $this->patch($correction, ['action' => 'start', 'revision' => $run->revision])->assertSessionHasNoErrors();
+    $entries[0]['days'] = '11.5';
+    $this->patch($work, ['revision' => $run->refresh()->revision, 'rows' => $entries])->assertSessionHasErrors('run');
+    $this->patch($work, ['revision' => $run->revision, 'rows' => [$entries[0]]])->assertSessionHasNoErrors();
+    $this->patch(route('payroll.statutory', [$employer->team_id, $run, $row]), [
+        'revision' => $run->refresh()->revision,
+        'statutory' => array_fill_keys(array_keys(PayrollCalculator::STATUTORY), ['basis' => 'not_applicable']),
+    ])->assertSessionHasNoErrors();
+    $this->patch($correction, ['action' => 'apply', 'revision' => $run->refresh()->revision])->assertSessionHasNoErrors();
+
+    expect($row->refresh()->result['net'])->toBe(115_000);
+    expect($other->refresh()->result['net'])->toBe(100_000);
+});
+
 it('rolls back invalid batches and distinguishes cleared and zero worked totals', function () {
     $admin = User::factory()->create(['is_payroll_admin' => true]);
     $employer = PayrollEmployer::factory()->for($admin->currentTeam)->create();

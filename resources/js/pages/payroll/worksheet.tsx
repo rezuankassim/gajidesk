@@ -75,6 +75,7 @@ import {
     adjustments,
     applyDirectoryPay,
     carryForward,
+    correctRow,
     destroy,
     directory,
     finalise,
@@ -116,6 +117,7 @@ type Row = {
     };
     directory_pay: DirectoryPay | null;
     result: Result;
+    correction: Pick<Row, 'inputs' | 'result' | 'directory_pay'> | null;
     delta: number | null;
     new_employee: boolean;
     changes: string[];
@@ -175,9 +177,16 @@ export default function Worksheet({
         revision: run?.revision ?? 0,
         comparison_id: previous?.id ?? null,
     });
-    const row = rows.find((employee) => employee.id === selected);
+    const selectedRow = rows.find((employee) => employee.id === selected);
+    const row = selectedRow?.correction
+        ? { ...selectedRow, ...selectedRow.correction }
+        : selectedRow;
     const finalised = Boolean(run?.finalised_at);
-    const workEmployees = rows.flatMap<WorkEmployee>(({ id, inputs }) => {
+    const canEditRow = !finalised || Boolean(row?.correction);
+    const workEmployees = rows.flatMap<WorkEmployee>((employee) => {
+        const { id, correction } = employee;
+        if (finalised && !correction) return [];
+        const inputs = correction?.inputs ?? employee.inputs;
         if (inputs.pay_basis !== 'daily' && inputs.pay_basis !== 'hourly')
             return [];
 
@@ -504,7 +513,7 @@ export default function Worksheet({
                         title="Payroll worksheet"
                         action={
                             <div className="flex flex-wrap items-center gap-2">
-                                {!finalised && workEmployees.length > 0 && (
+                                {workEmployees.length > 0 && (
                                     <WorkTotalsSheet
                                         key={run.id}
                                         employees={workEmployees.filter(
@@ -516,13 +525,19 @@ export default function Worksheet({
                                         run={run}
                                         month={month}
                                         open={workEntry.open}
-                                        onOpenChange={(open) =>
+                                        showTrigger={!finalised}
+                                        onOpenChange={(open) => {
+                                            if (finalised && !open) {
+                                                setSelected(
+                                                    workEntry.employeeId,
+                                                );
+                                            }
                                             setWorkEntry((entry) =>
                                                 open
                                                     ? { open, employeeId: null }
                                                     : { ...entry, open },
-                                            )
-                                        }
+                                            );
+                                        }}
                                     />
                                 )}
                                 {!finalised && (
@@ -731,17 +746,32 @@ export default function Worksheet({
                                                         </Badge>
                                                     </button>
                                                 ) : finalised ? (
-                                                    <Link
-                                                        className="inline-flex items-center gap-1.5 text-primary hover:underline"
-                                                        href={payslip([
-                                                            team,
-                                                            run.id,
-                                                            employee.id,
-                                                        ])}
-                                                    >
-                                                        <FileText className="size-3.5" />{' '}
-                                                        Payslip
-                                                    </Link>
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        <Link
+                                                            className="inline-flex items-center gap-1.5 text-primary hover:underline"
+                                                            href={payslip([
+                                                                team,
+                                                                run.id,
+                                                                employee.id,
+                                                            ])}
+                                                        >
+                                                            <FileText className="size-3.5" />{' '}
+                                                            Payslip
+                                                        </Link>
+                                                        <Button
+                                                            variant="outline"
+                                                            size="sm"
+                                                            onClick={() =>
+                                                                setSelected(
+                                                                    employee.id,
+                                                                )
+                                                            }
+                                                        >
+                                                            {employee.correction
+                                                                ? 'Continue correction'
+                                                                : 'Review record'}
+                                                        </Button>
+                                                    </div>
                                                 ) : (
                                                     <Badge
                                                         className="payroll-success"
@@ -874,6 +904,20 @@ export default function Worksheet({
                             </SheetDescription>
                         </div>
                         <div className="grid gap-5 p-5">
+                            {row.correction && (
+                                <p className="text-sm text-muted-foreground">
+                                    Save changes in each section, then apply the
+                                    correction to update this employee’s payslip
+                                    and payment preview.
+                                </p>
+                            )}
+                            {finalised && !row.correction && (
+                                <CorrectionActions
+                                    key={row.id}
+                                    row={row}
+                                    run={run}
+                                />
+                            )}
                             {row.directory_pay && (
                                 <DirectoryPayEditor
                                     key={row.id}
@@ -882,7 +926,7 @@ export default function Worksheet({
                                     run={run}
                                 />
                             )}
-                            {!finalised && workUnit(row) && (
+                            {canEditRow && workUnit(row) && (
                                 <Button
                                     variant="outline"
                                     onClick={() => {
@@ -946,24 +990,28 @@ export default function Worksheet({
                                     ))}
                                 </ul>
                             </section>
-                            <section className="grid gap-2 border-t pt-4 text-sm">
-                                <h3 className="font-semibold">What changed</h3>
-                                {row.changes.length ? (
-                                    <ul className="grid gap-1 text-muted-foreground">
-                                        {row.changes.map((change, i) => (
-                                            <li key={i}>{change}</li>
-                                        ))}
-                                    </ul>
-                                ) : (
-                                    <p className="text-muted-foreground">
-                                        {row.new_employee
-                                            ? 'New to payroll this month.'
-                                            : row.delta === 0
-                                              ? 'No pay changes since the previous finalised run.'
-                                              : 'A comparison is unavailable until pay is complete and an earlier run exists.'}
-                                    </p>
-                                )}
-                            </section>
+                            {!row.correction && (
+                                <section className="grid gap-2 border-t pt-4 text-sm">
+                                    <h3 className="font-semibold">
+                                        What changed
+                                    </h3>
+                                    {row.changes.length ? (
+                                        <ul className="grid gap-1 text-muted-foreground">
+                                            {row.changes.map((change, i) => (
+                                                <li key={i}>{change}</li>
+                                            ))}
+                                        </ul>
+                                    ) : (
+                                        <p className="text-muted-foreground">
+                                            {row.new_employee
+                                                ? 'New to payroll this month.'
+                                                : row.delta === 0
+                                                  ? 'No pay changes since the previous finalised run.'
+                                                  : 'A comparison is unavailable until pay is complete and an earlier run exists.'}
+                                        </p>
+                                    )}
+                                </section>
+                            )}
                             {row.result.issues.length > 0 && (
                                 <ul className="payroll-warning grid gap-1 rounded-lg border p-3 text-sm">
                                     {row.result.issues.map((issue) => (
@@ -971,7 +1019,7 @@ export default function Worksheet({
                                     ))}
                                 </ul>
                             )}
-                            {finalised ? (
+                            {!canEditRow ? (
                                 <Button asChild>
                                     <Link
                                         href={payslip([team, run.id, row.id])}
@@ -999,6 +1047,13 @@ export default function Worksheet({
                                             }
                                         />
                                     )}
+                                    {row.correction && (
+                                        <CorrectionActions
+                                            key={row.id}
+                                            row={row}
+                                            run={run}
+                                        />
+                                    )}
                                 </>
                             )}
                         </div>
@@ -1006,6 +1061,52 @@ export default function Worksheet({
                 )}
             </Sheet>
         </Workspace>
+    );
+}
+
+function CorrectionActions({ row, run }: { row: Row; run: Run }) {
+    const { id: team } = usePayrollTeam();
+    const form = useForm({ revision: run.revision, action: 'start' });
+
+    function submit(action: 'start' | 'apply' | 'discard') {
+        form.transform(() => ({ revision: run.revision, action }));
+        form.submit(correctRow([team, run.id, row.id]), {
+            preserveScroll: true,
+        });
+    }
+
+    return (
+        <div className="grid gap-3">
+            <Errors errors={form.errors} />
+            <div className="flex flex-wrap gap-2">
+                {row.correction ? (
+                    <>
+                        <Button
+                            disabled={
+                                form.processing || row.result.issues.length > 0
+                            }
+                            onClick={() => submit('apply')}
+                        >
+                            Apply correction
+                        </Button>
+                        <Button
+                            variant="outline"
+                            disabled={form.processing}
+                            onClick={() => submit('discard')}
+                        >
+                            Discard correction
+                        </Button>
+                    </>
+                ) : (
+                    <Button
+                        disabled={form.processing}
+                        onClick={() => submit('start')}
+                    >
+                        Edit record
+                    </Button>
+                )}
+            </div>
+        </div>
     );
 }
 

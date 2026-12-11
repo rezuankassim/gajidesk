@@ -37,6 +37,7 @@ Route::prefix('payroll/{payroll_team:id}')->name('payroll.')
         Route::patch('/runs/{run}/rows/{row}/directory-pay', [WorksheetController::class, 'applyDirectoryPay'])->name('apply-directory-pay');
         Route::patch('/runs/{run}/rows/{row}/adjustments', [WorksheetController::class, 'adjustments'])->name('adjustments');
         Route::patch('/runs/{run}/rows/{row}/statutory', [WorksheetController::class, 'statutory'])->name('statutory');
+        Route::patch('/runs/{run}/rows/{row}/correction', [WorksheetController::class, 'correctRow'])->name('correct-row');
         Route::post('/runs/{run}/statutory/carry-forward', [WorksheetController::class, 'carryForward'])->name('carry-forward');
         Route::post('/runs/{run}/finalise', [WorksheetController::class, 'finalise'])->name('finalise');
         Route::get('/runs/{run}/rows/{row}/payslip', [WorksheetController::class, 'payslip'])->name('payslip');
